@@ -18,7 +18,7 @@ async function loadSync(rows) {
         writes.push(id);
         rows.set(id, { page_id: id, last_edited_time: version, locked: Number(document.locked), retryable: Number(document.partial && !document.body && !document.searchBody && !document.locked) });
       },
-      deleteContentIndexPage: async (_db, id) => { deleted.push(id); rows.delete(id); },
+      deleteContentIndexPage: async (_db, sourceKey, id) => { deleted.push([sourceKey, id]); rows.delete(id); },
     },
     "../db/content-sync-state": {
       readContentSyncState: async () => ({ cursor: new Date().toISOString(), last_full_sync_at: Date.now() }),
@@ -60,7 +60,7 @@ test("failed retry rows are removed when their Notion page is archived", async (
   const { refresh, writes, deleted } = await loadSync(new Map([["failed", row("failed", 1)]]));
   await refresh({ db: {}, sourceKey: "test", queryChangedPages: async () => [], queryPublishedPosts: async () => [], queryPage: async () => ({ ...page("failed"), archived: true }), buildDocument: async () => recovered });
   assert.deepEqual(writes, []);
-  assert.deepEqual(deleted, ["failed"]);
+  assert.deepEqual(deleted, [["test", "failed"]]);
 });
 
 test("retry queries exclude nonempty truncated articles and bound repair work", async () => {

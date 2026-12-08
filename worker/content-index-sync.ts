@@ -57,7 +57,7 @@ export async function refreshContentIndex(options: {
         await indexPageIfChanged(db, sourceKey, page, versions.get(pageId), options.buildDocument);
       }
       for (const pageId of versions.keys()) {
-        if (!currentIds.has(pageId)) await deleteContentIndexPage(db, pageId);
+        if (!currentIds.has(pageId)) await deleteContentIndexPage(db, sourceKey, pageId);
       }
     } else {
       const editedAfter = new Date(Math.max(0, Date.parse(prior.cursor) - CONTENT_SYNC_OVERLAP_MS)).toISOString();
@@ -69,7 +69,7 @@ export async function refreshContentIndex(options: {
         if (options.queryPage) {
           for (const row of retryVersions) {
             const page = await options.queryPage(row.page_id);
-            if (!page || page.archived || page.in_trash) await deleteContentIndexPage(db, row.page_id);
+            if (!page || page.archived || page.in_trash) await deleteContentIndexPage(db, sourceKey, row.page_id);
             else changedPages.push(page);
           }
         } else {
@@ -78,7 +78,7 @@ export async function refreshContentIndex(options: {
           for (const page of publishedPages) {
             if (retryIds.delete(normalizeNotionId(page.id) || page.id)) changedPages.push(page);
           }
-          for (const pageId of retryIds) await deleteContentIndexPage(db, pageId);
+          for (const pageId of retryIds) await deleteContentIndexPage(db, sourceKey, pageId);
         }
       }
       const pageIds = changedPages.map((page) => normalizeNotionId(page.id) || page.id).filter((id): id is string => typeof id === "string" && Boolean(id));
@@ -88,7 +88,7 @@ export async function refreshContentIndex(options: {
         if (typeof pageId !== "string" || !pageId) continue;
         const publishedPost = selectValue(page.properties?.type) === "Post" && selectValue(page.properties?.status) === "Published";
         if (!publishedPost) {
-          if (versions.has(pageId)) await deleteContentIndexPage(db, pageId);
+          if (versions.has(pageId)) await deleteContentIndexPage(db, sourceKey, pageId);
           continue;
         }
         await indexPageIfChanged(db, sourceKey, page, versions.get(pageId), options.buildDocument);

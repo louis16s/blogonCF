@@ -67,3 +67,24 @@ test("compact word layouts stay usable and fit the viewport", async ({ page }) =
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 });
+
+test("reopening the word cloud reuses an in-flight request", async ({ page }) => {
+  let requests = 0;
+  let release!: () => void;
+  const responseGate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/content/word-cloud", async (route) => {
+    requests++;
+    await responseGate;
+    await route.fulfill({ json: { words: [], sourceCount: 1 } }).catch(() => {});
+  });
+  await page.goto("/#word-cloud");
+  const dialog = page.getByRole("dialog", { name: "词云" });
+  await expect.poll(() => requests).toBe(1);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.evaluate(() => { window.location.hash = "word-cloud"; });
+  await expect(dialog).toBeVisible();
+  release();
+  await expect(dialog.getByText("正文里暂时没有足够重复的词。")).toBeVisible();
+  expect(requests).toBe(1);
+});

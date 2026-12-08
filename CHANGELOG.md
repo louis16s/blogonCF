@@ -2,6 +2,12 @@
 
 All notable changes to blogonCF are documented here. Versions follow Semantic Versioning.
 
+## [1.2.4] - 2026-12-08
+
+- Scope content-index cleanup to its Notion data source.
+- Reuse in-flight word-cloud requests after closing and reopening the dialog.
+- Clarify README deployment and local development steps.
+
 ## [1.2.3] - 2026-11-07
 
 - Smooth the final landing motion of pile and drift word clouds.

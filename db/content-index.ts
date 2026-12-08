@@ -126,7 +126,7 @@ export async function writeContentIndex(
     ).run();
 }
 
-export async function deleteContentIndexPage(db: PasswordRateLimitDatabase | undefined, pageId: string): Promise<void> {
+export async function deleteContentIndexPage(db: PasswordRateLimitDatabase | undefined, sourceKey: string, pageId: string): Promise<void> {
   if (!db) return;
-  await db.prepare("DELETE FROM content_index WHERE page_id = ?1").bind(pageId).run();
+  await db.prepare("DELETE FROM content_index WHERE source_key = ?1 AND page_id = ?2").bind(sourceKey, pageId).run();
 }

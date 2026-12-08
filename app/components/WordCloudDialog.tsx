@@ -28,10 +28,10 @@ type CityWord = { word: string; count: number; postIds: string[] };
 let cachedCloudPayload: CloudPayload | null = null;
 let pendingCloudRequest: Promise<CloudPayload> | null = null;
 
-function loadCloudPayload(signal: AbortSignal): Promise<CloudPayload> {
+function loadCloudPayload(): Promise<CloudPayload> {
   if (cachedCloudPayload) return Promise.resolve(cachedCloudPayload);
   if (!pendingCloudRequest) {
-    pendingCloudRequest = fetch("/api/content/word-cloud", { signal, cache: "default" })
+    pendingCloudRequest = fetch("/api/content/word-cloud", { signal: AbortSignal.timeout(15_000), cache: "default" })
       .then((response) => response.ok ? response.json() as Promise<CloudPayload> : Promise.reject(new Error("word cloud unavailable")))
       .then((payload) => {
         cachedCloudPayload = payload;
@@ -121,17 +121,18 @@ export function WordCloudDialog({ open, posts, onClose }: { open: boolean; posts
 
   useEffect(() => {
     if (!open || status !== "loading") return;
-    const controller = new AbortController();
-    loadCloudPayload(controller.signal)
+    let subscribed = true;
+    loadCloudPayload()
       .then((payload) => {
+        if (!subscribed) return;
         setWords(Array.isArray(payload.words) ? payload.words : []);
         setCities(Array.isArray(payload.cities) ? payload.cities : []);
         setSourceCount(Number(payload.sourceCount) || 0);
         setPartial(Boolean(payload.partial));
         setStatus("ready");
       })
-      .catch((reason) => { if (reason?.name !== "AbortError") setStatus("error"); });
-    return () => controller.abort();
+      .catch(() => { if (subscribed) setStatus("error"); });
+    return () => { subscribed = false; };
   }, [open, status]);
 
   const postsById = useMemo(() => new Map(posts.map((post) => [post.id, post])), [posts]);
