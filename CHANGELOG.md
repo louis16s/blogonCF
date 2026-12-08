@@ -2,6 +2,11 @@
 
 All notable changes to blogonCF are documented here. Versions follow Semantic Versioning.
 
+## [1.2.5] - 2026-12-08
+
+- Update Next.js, React, React DOM, and React Server Components to patched releases.
+- Refresh vulnerable cross-spawn and ws transitive dependencies.
+
 ## [1.2.4] - 2026-12-08
 
 - Scope content-index cleanup to its Notion data source.
