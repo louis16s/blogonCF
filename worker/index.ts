@@ -1670,7 +1670,9 @@ async function getBlockChildrenChunk(env: Env, id: string, budget: BlockReadStat
   }
   const blocks: any[] = [];
   let cursor = startCursor || undefined;
+  const seenCursors = new Set<string>();
   do {
+    if (cursor) seenCursors.add(cursor);
     const query = new URLSearchParams({ page_size: "100" });
     if (cursor) query.set("start_cursor", cursor);
     const payload = await notionFetch(env, `/blocks/${id}/children?${query}`);
@@ -1679,12 +1681,13 @@ async function getBlockChildrenChunk(env: Env, id: string, budget: BlockReadStat
       const block = normalizeBlock(raw);
       if (!block) continue;
       const hasInlineChildren = raw.has_children && raw.type !== "child_page" && raw.type !== "child_database";
-      if (hasInlineChildren && budget.remaining > 0) block.children = await getBlockChildren(env, raw.id, budget, depth + 1);
+      if (hasInlineChildren) block.children = await getBlockChildren(env, raw.id, budget, depth + 1);
       blocks.push(block);
     }
     const nextCursor = payload.has_more && budget.remaining > 0 && typeof payload.next_cursor === "string"
       ? normalizeNotionCursor(payload.next_cursor) || undefined
       : undefined;
+    if (nextCursor && seenCursors.has(nextCursor)) throw new Error("Repeated Notion block pagination cursor");
     if (payload.has_more && !nextCursor) budget.truncated = true;
     if (!nextCursor || blocks.length >= CONTENT_CHUNK_BLOCKS) return { blocks, nextCursor };
     cursor = nextCursor;
@@ -1696,7 +1699,9 @@ async function getBlockChildren(env: Env, id: string, budget: BlockReadState, de
   if (depth > MAX_BLOCK_DEPTH || budget.remaining <= 0) { budget.truncated = true; return []; }
   const output: any[] = [];
   let cursor: string | undefined;
+  const seenCursors = new Set<string>();
   do {
+    if (cursor) seenCursors.add(cursor);
     const query = new URLSearchParams({ page_size: "100" });
     if (cursor) query.set("start_cursor", cursor);
     const payload = await notionFetch(env, `/blocks/${id}/children?${query}`);
@@ -1705,11 +1710,12 @@ async function getBlockChildren(env: Env, id: string, budget: BlockReadState, de
       const block = normalizeBlock(raw);
       if (!block) continue;
       const hasInlineChildren = raw.has_children && raw.type !== "child_page" && raw.type !== "child_database";
-      if (hasInlineChildren && budget.remaining > 0) block.children = await getBlockChildren(env, raw.id, budget, depth + 1);
+      if (hasInlineChildren) block.children = await getBlockChildren(env, raw.id, budget, depth + 1);
       output.push(block);
     }
     if (payload.has_more && budget.remaining <= 0) budget.truncated = true;
     cursor = payload.has_more && budget.remaining > 0 ? payload.next_cursor : undefined;
+    if (cursor && seenCursors.has(cursor)) throw new Error("Repeated Notion block pagination cursor");
   } while (cursor);
   return output;
 }

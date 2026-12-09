@@ -2,6 +2,10 @@
 
 All notable changes to blogonCF are documented here. Versions follow Semantic Versioning.
 
+## [1.2.9] - 2026-12-09
+
+- Stop on repeated Notion block cursors and report omitted child blocks at the read limit.
+
 ## [1.2.8] - 2026-12-09
 
 - Retry malformed Notion block and search responses before using their content.

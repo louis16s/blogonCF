@@ -2021,6 +2021,7 @@ test("long articles return bounded chunks and expose a continuation cursor", asy
     if (url.includes(`/blocks/${pageId}/children`)) {
       blockRequests.push(url);
       const cursor = new URL(url).searchParams.get("start_cursor") || "page_1";
+      if (cursor === "repeat") return Response.json({ results: [], has_more: true, next_cursor: cursor });
       const pageNumber = Number(cursor.replace("page_", ""));
       const count = pageNumber === 4 ? 1 : 100;
       return Response.json({
@@ -2060,7 +2061,11 @@ test("long articles return bounded chunks and expose a continuation cursor", asy
     assert.equal(directory.status, 200);
     assert.ok(Array.isArray((await directory.json()).headings));
     assert.equal(blockRequests.length, 8, "the separate directory request follows all Notion cursors");
+    const repeated = await worker.fetch(new Request("http://localhost/api/content/post/long-post?cursor=repeat"), env, context);
+    assert.ok(repeated.status >= 500);
+    assert.equal(blockRequests.length, 9, "a repeated continuation cursor stops after one upstream request");
   } finally { globalThis.fetch = originalFetch; }
+
 });
 
 test("a child-page UUID cannot bypass the published article collection", async () => {
