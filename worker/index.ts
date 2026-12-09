@@ -1500,36 +1500,36 @@ async function queryPosts(env: Env, slug?: string, pageSize = 100, sourceId?: st
     { property: "status", select: { equals: "Published" } },
   ];
   if (slug) filters.push({ property: "slug", rich_text: { equals: slug } });
-  const results: any[] = [];
-  let cursor: string | undefined;
-  do {
-    const payload = await notionFetch(env, `/data_sources/${sourceId || await resolveContentDataSourceId(env)}/query`, {
-      method: "POST",
-      body: JSON.stringify({ filter: { and: filters }, sorts: [{ property: "date", direction: "descending" }], page_size: pageSize, ...(cursor ? { start_cursor: cursor } : {}) }),
-    });
-    if (Array.isArray(payload.results)) results.push(...payload.results);
-    cursor = !slug && payload.has_more && typeof payload.next_cursor === "string" ? payload.next_cursor : undefined;
-  } while (cursor);
-  return results;
+  return queryContentRows(env, sourceId || await resolveContentDataSourceId(env), {
+    filter: { and: filters },
+    sorts: [{ property: "date", direction: "descending" }],
+    page_size: pageSize,
+  }, Boolean(slug));
 }
 
 async function queryChangedContentPages(env: Env, editedAfter: string, pageSize = 100): Promise<any[]> {
+  // Include edited drafts and non-post rows so they can be removed from the index.
+  return queryContentRows(env, await resolveContentDataSourceId(env), {
+    filter: { timestamp: "last_edited_time", last_edited_time: { on_or_after: editedAfter } },
+    page_size: pageSize,
+  });
+}
+
+async function queryContentRows(env: Env, sourceId: string, query: Record<string, unknown>, firstPageOnly = false): Promise<any[]> {
   const results: any[] = [];
+  const seenCursors = new Set<string>();
   let cursor: string | undefined;
-  const sourceId = await resolveContentDataSourceId(env);
   do {
     const payload = await notionFetch(env, `/data_sources/${sourceId}/query`, {
       method: "POST",
-      // Deliberately query every edited row, not only currently published posts:
-      // status/type changes must remove pages from the public index promptly.
-      body: JSON.stringify({
-        filter: { timestamp: "last_edited_time", last_edited_time: { on_or_after: editedAfter } },
-        page_size: pageSize,
-        ...(cursor ? { start_cursor: cursor } : {}),
-      }),
+      body: JSON.stringify({ ...query, ...(cursor ? { start_cursor: cursor } : {}) }),
     });
-    if (Array.isArray(payload.results)) results.push(...payload.results);
-    cursor = payload.has_more && typeof payload.next_cursor === "string" ? payload.next_cursor : undefined;
+    results.push(...payload.results);
+    cursor = !firstPageOnly && payload.has_more ? payload.next_cursor : undefined;
+    if (cursor) {
+      if (seenCursors.has(cursor)) throw new Error("Repeated Notion pagination cursor");
+      seenCursors.add(cursor);
+    }
   } while (cursor);
   return results;
 }
@@ -1540,17 +1540,11 @@ async function querySitePages(env: Env, slug?: string, pageSize = 100, sourceId?
     { property: "status", select: { equals: "Published" } },
   ];
   if (slug) filters.push({ property: "slug", rich_text: { equals: slug } });
-  const results: any[] = [];
-  let cursor: string | undefined;
-  do {
-    const payload = await notionFetch(env, `/data_sources/${sourceId || await resolveContentDataSourceId(env)}/query`, {
-      method: "POST",
-      body: JSON.stringify({ filter: { and: filters }, sorts: [{ property: "date", direction: "descending" }], page_size: pageSize, ...(cursor ? { start_cursor: cursor } : {}) }),
-    });
-    if (Array.isArray(payload.results)) results.push(...payload.results);
-    cursor = !slug && payload.has_more && typeof payload.next_cursor === "string" ? payload.next_cursor : undefined;
-  } while (cursor);
-  return results;
+  return queryContentRows(env, sourceId || await resolveContentDataSourceId(env), {
+    filter: { and: filters },
+    sorts: [{ property: "date", direction: "descending" }],
+    page_size: pageSize,
+  }, Boolean(slug));
 }
 
 async function findSitePage(env: Env, slug: string): Promise<any | null> {
@@ -1592,29 +1586,18 @@ async function lookupPublishedPage(env: Env, kind: "post" | "page", slug: string
 }
 
 async function querySiteLinks(env: Env, sourceId?: string): Promise<any[]> {
-  const results: any[] = [];
-  let cursor: string | undefined;
-  do {
-    const payload = await notionFetch(env, `/data_sources/${sourceId || await resolveContentDataSourceId(env)}/query`, {
-      method: "POST",
-      body: JSON.stringify({
-        filter: { and: [
-          { or: [
-            { property: "type", select: { equals: "Page" } },
-            { property: "type", select: { equals: "Link" } },
-            { property: "type", select: { equals: "Notice" } },
-          ] },
-          { property: "status", select: { equals: "Published" } },
-        ] },
-        sorts: [{ property: "date", direction: "descending" }],
-        page_size: 100,
-        ...(cursor ? { start_cursor: cursor } : {}),
-      }),
-    });
-    if (Array.isArray(payload.results)) results.push(...payload.results);
-    cursor = payload.has_more && typeof payload.next_cursor === "string" ? payload.next_cursor : undefined;
-  } while (cursor);
-  return results;
+  return queryContentRows(env, sourceId || await resolveContentDataSourceId(env), {
+    filter: { and: [
+      { or: [
+        { property: "type", select: { equals: "Page" } },
+        { property: "type", select: { equals: "Link" } },
+        { property: "type", select: { equals: "Notice" } },
+      ] },
+      { property: "status", select: { equals: "Published" } },
+    ] },
+    sorts: [{ property: "date", direction: "descending" }],
+    page_size: 100,
+  });
 }
 
 async function queryConfigRows(env: Env): Promise<NotionConfigPage[]> {
@@ -1642,16 +1625,7 @@ async function queryConfigRows(env: Env): Promise<NotionConfigPage[]> {
 }
 
 async function queryConfigRowsUncached(env: Env, dataSourceId: string): Promise<NotionConfigPage[]> {
-  const pages: NotionConfigPage[] = [];
-  let cursor: string | undefined;
-  do {
-    const payload = await notionFetch(env, `/data_sources/${dataSourceId}/query`, {
-      method: "POST",
-      body: JSON.stringify({ page_size: 100, ...(cursor ? { start_cursor: cursor } : {}) }),
-    });
-    if (Array.isArray(payload.results)) pages.push(...payload.results);
-    cursor = payload.has_more && typeof payload.next_cursor === "string" ? payload.next_cursor : undefined;
-  } while (cursor);
+  const pages: NotionConfigPage[] = await queryContentRows(env, dataSourceId, { page_size: 100 });
   return pages.sort((left, right) => configPageOrder(left) - configPageOrder(right));
 }
 

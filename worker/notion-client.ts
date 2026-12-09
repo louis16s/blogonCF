@@ -22,8 +22,20 @@ export async function notionFetch(env: NotionEnvironment, path: string, init: Re
 
     try {
       const response = await fetch(`https://api.notion.com/v1${path}`, { ...init, headers: Object.fromEntries(headers), signal });
+      if (response.ok) {
+        const payload = await response.json();
+        if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+          throw new TypeError("Invalid response from Notion");
+        }
+        if (path.endsWith("/query") && (
+          !Array.isArray(payload.results)
+          || (payload.has_more && !normalizeNotionCursor(payload.next_cursor))
+        )) {
+          throw new TypeError("Invalid query response from Notion");
+        }
+        return payload;
+      }
       const payload = await response.json().catch(() => ({}));
-      if (response.ok) return payload;
       if (!RETRYABLE_STATUS.has(response.status) || attempt === NOTION_MAX_ATTEMPTS - 1) {
         throw new Error(`Notion ${response.status}: ${safeNotionMessage(payload)}`);
       }

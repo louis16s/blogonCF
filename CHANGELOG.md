@@ -2,6 +2,11 @@
 
 All notable changes to blogonCF are documented here. Versions follow Semantic Versioning.
 
+## [1.2.6] - 2026-12-09
+
+- Validate Notion query responses before applying index updates.
+- Share data-source pagination and stop when Notion repeats a cursor.
+
 ## [1.2.5] - 2026-12-08
 
 - Update Next.js, React, React DOM, and React Server Components to patched releases.

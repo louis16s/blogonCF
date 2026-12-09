@@ -779,6 +779,26 @@ test("content endpoint follows Notion pagination cursors", async () => {
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test("config pagination stops when Notion repeats a cursor", async () => {
+  const worker = await loadWorker();
+  const originalFetch = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = async () => {
+    requests++;
+    if (requests > 2) throw new Error("Pagination did not stop");
+    return Response.json({ results: [], has_more: true, next_cursor: "same-cursor" });
+  };
+  try {
+    const response = await worker.fetch(new Request("http://localhost/api/content/config"), {
+      ASSETS: assets,
+      NOTION_TOKEN: "test-token",
+      NOTION_CONFIG_DATA_SOURCE_ID: "repeated-cursor-config",
+    }, context);
+    assert.equal(response.ok, false);
+    assert.equal(requests, 2);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("word-cloud endpoint reads public titles and bodies without leaking properties or locked articles", async () => {
   const worker = await loadWorker();
   const originalFetch = globalThis.fetch;
