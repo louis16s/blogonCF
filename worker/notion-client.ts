@@ -12,6 +12,9 @@ export type NotionEnvironment = { NOTION_TOKEN?: string };
 export async function notionFetch(env: NotionEnvironment, path: string, init: RequestInit = {}): Promise<any> {
   if (!env.NOTION_TOKEN) throw new Error("Notion connection is not configured");
 
+  const route = path.split("?", 1)[0];
+  const expectsList = route.endsWith("/query") || route.endsWith("/children") || route === "/search";
+
   for (let attempt = 0; attempt < NOTION_MAX_ATTEMPTS; attempt++) {
     const headers = new Headers(init.headers);
     headers.set("authorization", `Bearer ${env.NOTION_TOKEN}`);
@@ -27,11 +30,11 @@ export async function notionFetch(env: NotionEnvironment, path: string, init: Re
         if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
           throw new TypeError("Invalid response from Notion");
         }
-        if (path.endsWith("/query") && (
+        if (expectsList && (
           !Array.isArray(payload.results)
           || (payload.has_more && !normalizeNotionCursor(payload.next_cursor))
         )) {
-          throw new TypeError("Invalid query response from Notion");
+          throw new TypeError("Invalid list response from Notion");
         }
         return payload;
       }

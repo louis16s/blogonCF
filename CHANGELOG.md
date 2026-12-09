@@ -2,6 +2,10 @@
 
 All notable changes to blogonCF are documented here. Versions follow Semantic Versioning.
 
+## [1.2.8] - 2026-12-09
+
+- Retry malformed Notion block and search responses before using their content.
+
 ## [1.2.7] - 2026-12-09
 
 - Keep Notion index reads and writes scoped to one data source throughout each refresh.
