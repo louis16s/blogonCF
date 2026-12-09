@@ -21,3 +21,24 @@ test("a malformed block list is retried rather than returned as empty content", 
   assert.deepEqual(result, valid);
   assert.equal(requests, 2);
 });
+
+test("does not retry before Notion's requested delay", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ message: "rate limited" }, { status: 429, headers: { "Retry-After": "60" } }),
+  );
+  await assert.rejects(notionFetch({ NOTION_TOKEN: "test" }, "/search"), /Notion 429/);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("cancels retry backoff when the caller aborts", async (t) => {
+  const controller = new AbortController();
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    setImmediate(() => controller.abort());
+    return Response.json({ message: "rate limited" }, { status: 429, headers: { "Retry-After": "2" } });
+  });
+  await assert.rejects(
+    notionFetch({ NOTION_TOKEN: "test" }, "/search", { signal: controller.signal }),
+    { name: "AbortError" },
+  );
+  assert.equal(fetch.mock.callCount(), 1);
+});

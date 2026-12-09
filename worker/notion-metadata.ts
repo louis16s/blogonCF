@@ -1,20 +1,22 @@
-/** Coalesced page metadata reads for child-page titles and emoji. */
+/** Batched page metadata reads for child-page titles and emoji. */
 /* eslint-disable @typescript-eslint/no-explicit-any -- Raw pages stay inside the Notion gateway. */
 
 import { normalizeNotionCursor, normalizeNotionId, notionFetch, type NotionEnvironment } from "./notion-client";
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 500;
-const pageCache = new Map<string, { expiresAt: number; page: any | null }>();
+const pageCache = new Map<string, { expiresAt: number; page: any }>();
 
 export async function readNotionPageMetadata(env: NotionEnvironment, pageIds: string[]): Promise<Map<string, any | null>> {
   const requested = [...new Set(pageIds.map(normalizeNotionId).filter(Boolean))];
   const result = new Map<string, any | null>();
+  if (!env.NOTION_TOKEN) return new Map(requested.map((id) => [id, null]));
+  const cacheKey = (id: string) => JSON.stringify([env.NOTION_TOKEN, id]);
   const missing: string[] = [];
   const now = Date.now();
 
   for (const pageId of requested) {
-    const cached = pageCache.get(pageId);
+    const cached = pageCache.get(cacheKey(pageId));
     if (cached && cached.expiresAt > now) result.set(pageId, cached.page);
     else missing.push(pageId);
   }
@@ -22,15 +24,22 @@ export async function readNotionPageMetadata(env: NotionEnvironment, pageIds: st
   if (missing.length >= 3) await fillFromSearch(env, new Set(missing), result);
   const unresolved = missing.filter((pageId) => !result.has(pageId));
   await mapWithConcurrency(unresolved, 2, async (pageId) => {
-    try { result.set(pageId, await notionFetch(env, `/pages/${pageId}`)); }
+    try {
+      const page = await notionFetch(env, `/pages/${pageId}`);
+      result.set(pageId, page.object === "page" && normalizeNotionId(page.id) === pageId ? page : null);
+    }
     catch { result.set(pageId, null); }
   });
 
-  for (const pageId of missing) remember(pageId, result.get(pageId) || null);
+  for (const pageId of missing) {
+    const page = result.get(pageId);
+    if (page) remember(cacheKey(pageId), page);
+  }
   return result;
 }
 
 async function fillFromSearch(env: NotionEnvironment, wanted: Set<string>, result: Map<string, any | null>): Promise<void> {
+  const seenCursors = new Set<string>();
   let cursor = "";
   for (let page = 0; page < 5 && wanted.size; page++) {
     const payload = await notionFetch(env, "/search", {
@@ -42,18 +51,20 @@ async function fillFromSearch(env: NotionEnvironment, wanted: Set<string>, resul
       }),
     }).catch(() => null);
     if (!payload) return;
-    for (const item of payload.results || []) {
+    for (const item of payload.results) {
+      if (item?.object !== "page") continue;
       const pageId = normalizeNotionId(item?.id);
       if (wanted.delete(pageId)) result.set(pageId, item);
     }
     cursor = payload.has_more ? normalizeNotionCursor(payload.next_cursor) : "";
-    if (!cursor) return;
+    if (!cursor || seenCursors.has(cursor)) return;
+    seenCursors.add(cursor);
   }
 }
 
-function remember(pageId: string, page: any | null): void {
-  pageCache.delete(pageId);
-  pageCache.set(pageId, { page, expiresAt: Date.now() + CACHE_TTL_MS });
+function remember(key: string, page: any): void {
+  pageCache.delete(key);
+  pageCache.set(key, { page, expiresAt: Date.now() + CACHE_TTL_MS });
   while (pageCache.size > MAX_CACHE_ENTRIES) {
     const oldest = pageCache.keys().next().value;
     if (oldest === undefined) break;

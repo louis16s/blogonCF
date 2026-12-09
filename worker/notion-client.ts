@@ -5,6 +5,7 @@ const NOTION_VERSION = "2026-03-11";
 
 const NOTION_REQUEST_TIMEOUT_MS = 8_000;
 const NOTION_MAX_ATTEMPTS = 2;
+const NOTION_MAX_RETRY_DELAY_MS = 3_000;
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
 
 export type NotionEnvironment = { NOTION_TOKEN?: string };
@@ -15,16 +16,23 @@ export async function notionFetch(env: NotionEnvironment, path: string, init: Re
   const route = path.split("?", 1)[0];
   const expectsList = route.endsWith("/query") || route.endsWith("/children") || route === "/search";
 
+  const headers = new Headers(init.headers);
+  headers.set("authorization", `Bearer ${env.NOTION_TOKEN}`);
+  headers.set("notion-version", NOTION_VERSION);
+  if (!headers.has("content-type")) headers.set("content-type", "application/json");
+  const requestHeaders = Object.fromEntries(headers);
+
   for (let attempt = 0; attempt < NOTION_MAX_ATTEMPTS; attempt++) {
-    const headers = new Headers(init.headers);
-    headers.set("authorization", `Bearer ${env.NOTION_TOKEN}`);
-    headers.set("notion-version", NOTION_VERSION);
-    if (!headers.has("content-type")) headers.set("content-type", "application/json");
+    init.signal?.throwIfAborted();
     const timeout = AbortSignal.timeout(NOTION_REQUEST_TIMEOUT_MS);
     const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    let delay = 300 * (2 ** attempt) + Math.floor(Math.random() * 120);
+    const lastAttempt = attempt === NOTION_MAX_ATTEMPTS - 1;
+    let failure: unknown;
 
+    let retryable = true;
     try {
-      const response = await fetch(`https://api.notion.com/v1${path}`, { ...init, headers: Object.fromEntries(headers), signal });
+      const response = await fetch(`https://api.notion.com/v1${path}`, { ...init, headers: requestHeaders, signal });
       if (response.ok) {
         const payload = await response.json();
         if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
@@ -38,20 +46,20 @@ export async function notionFetch(env: NotionEnvironment, path: string, init: Re
         }
         return payload;
       }
+
       const payload = await response.json().catch(() => ({}));
-      if (!RETRYABLE_STATUS.has(response.status) || attempt === NOTION_MAX_ATTEMPTS - 1) {
-        throw new Error(`Notion ${response.status}: ${safeNotionMessage(payload)}`);
-      }
-      await waitBeforeRetry(response.headers.get("retry-after"), attempt);
+      failure = new Error(`Notion ${response.status}: ${safeNotionMessage(payload)}`);
+      retryable = RETRYABLE_STATUS.has(response.status);
+      delay = retryDelay(response.headers.get("retry-after")) ?? delay;
     } catch (reason) {
-      if (init.signal?.aborted) throw reason;
-      if (reason instanceof Error && reason.message.startsWith("Notion ")) throw reason;
-      if (attempt === NOTION_MAX_ATTEMPTS - 1) {
-        if (reason instanceof DOMException && reason.name === "TimeoutError") throw new Error("Notion request timed out");
-        throw reason;
-      }
-      await waitBeforeRetry(null, attempt);
+      failure = reason instanceof DOMException && reason.name === "TimeoutError"
+        ? new Error("Notion request timed out")
+        : reason;
     }
+
+    init.signal?.throwIfAborted();
+    if (!retryable || lastAttempt || delay > NOTION_MAX_RETRY_DELAY_MS) throw failure;
+    await waitBeforeRetry(delay, init.signal);
   }
   throw new Error("Notion request failed after retries");
 }
@@ -89,13 +97,25 @@ function safeNotionMessage(payload: unknown): string {
   return typeof message === "string" ? message.replace(/[\r\n\u0000-\u001f\u007f]+/g, " ").slice(0, 240) : "request failed";
 }
 
-async function waitBeforeRetry(retryAfter: string | null, attempt: number): Promise<void> {
-  let delay = 300 * (2 ** attempt) + Math.floor(Math.random() * 120);
-  if (retryAfter) {
-    const seconds = Number(retryAfter);
-    const dateDelay = Date.parse(retryAfter) - Date.now();
-    if (Number.isFinite(seconds)) delay = Math.max(0, seconds * 1000);
-    else if (Number.isFinite(dateDelay)) delay = Math.max(0, dateDelay);
-  }
-  await new Promise((resolve) => setTimeout(resolve, Math.min(delay, 3_000)));
+function retryDelay(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : undefined;
+}
+
+async function waitBeforeRetry(delay: number, signal?: AbortSignal | null): Promise<void> {
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, delay);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+  });
 }

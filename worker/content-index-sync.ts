@@ -89,7 +89,8 @@ export async function refreshContentIndex(options: {
       for (const page of changedPages) {
         const pageId = normalizeNotionId(page.id) || page.id;
         if (typeof pageId !== "string" || !pageId) continue;
-        const publishedPost = selectValue(page.properties?.type) === "Post" && selectValue(page.properties?.status) === "Published";
+        const publishedPost = !page.archived && !page.in_trash
+          && selectValue(page.properties?.type) === "Post" && selectValue(page.properties?.status) === "Published";
         if (!publishedPost) {
           if (versions.has(pageId)) await deleteContentIndexPage(db, sourceKey, pageId);
           continue;

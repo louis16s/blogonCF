@@ -255,8 +255,13 @@ async function refreshContentIndex(env: Env, forceFullReconciliation = false): P
           throw reason;
         });
         if (!page) return null;
+        if (page.object !== "page" || normalizeNotionId(page.id) !== normalizeNotionId(id)) {
+          throw new Error("Invalid Notion page during content index recovery");
+        }
+        if (page.archived || page.in_trash) return null;
         const parentSourceId = normalizeNotionId(page.parent?.data_source_id);
-        return parentSourceId && parentSourceId === normalizeNotionId(sourceId) ? page : null;
+        if (!parentSourceId) throw new Error("Missing Notion parent source during content index recovery");
+        return parentSourceId === normalizeNotionId(sourceId) ? page : null;
       },
       buildDocument: (page) => buildIndexedDocument(env, page),
     });
@@ -1555,17 +1560,19 @@ async function querySitePages(env: Env, slug?: string, pageSize = 100, sourceId?
 
 async function findSitePage(env: Env, slug: string): Promise<any | null> {
   return lookupPublishedPage(env, "page", slug, async () => {
-  const requestedSlug = slug === "about" ? "me" : slug;
-  const bySlug = await querySitePages(env, requestedSlug, 1);
-  if (bySlug[0]) return bySlug[0];
-  const pageId = normalizeNotionId(slug);
-  const published = await querySitePages(env, undefined, 100);
-  if (pageId) return published.find((page) => normalizeNotionId(page.id) === pageId) || null;
-  if (slug === "about") return published.find((page) => {
-    const pageTitle = title(page.properties?.title).replace(/_+$/, "");
-    return pageTitle.includes("关于");
-  }) || null;
-  return null;
+    const requestedSlug = slug === "about" ? "me" : slug;
+    const bySlug = await querySitePages(env, requestedSlug, 1);
+    if (bySlug[0]) return bySlug[0];
+
+    const pageId = normalizeNotionId(slug);
+    if (!pageId && slug !== "about") return null;
+
+    const published = await querySitePages(env, undefined, 100);
+    if (pageId) return published.find((page) => normalizeNotionId(page.id) === pageId) || null;
+    return published.find((page) => {
+      const pageTitle = title(page.properties?.title).replace(/_+$/, "");
+      return pageTitle.includes("关于");
+    }) || null;
   });
 }
 
@@ -1609,24 +1616,25 @@ async function querySiteLinks(env: Env, sourceId?: string): Promise<any[]> {
 async function queryConfigRows(env: Env): Promise<NotionConfigPage[]> {
   const dataSourceId = env.NOTION_CONFIG_DATA_SOURCE_ID || DEFAULT_CONFIG_DATA_SOURCE_ID;
   if (!dataSourceId) return [];
-  const cached = configRowsCache.get(dataSourceId);
+  const key = JSON.stringify([env.NOTION_TOKEN, dataSourceId]);
+  const cached = configRowsCache.get(key);
   if (cached?.rows && cached.expiresAt > Date.now()) return cached.rows;
   if (cached?.pending) return cached.pending;
 
   const pending = queryConfigRowsUncached(env, dataSourceId)
     .then((rows) => {
-      configRowsCache.set(dataSourceId, { rows, expiresAt: Date.now() + CONFIG_ROWS_CACHE_TTL_MS });
+      configRowsCache.set(key, { rows, expiresAt: Date.now() + CONFIG_ROWS_CACHE_TTL_MS });
       if (configRowsCache.size > 8) {
         const oldestKey = configRowsCache.keys().next().value;
-        if (oldestKey && oldestKey !== dataSourceId) configRowsCache.delete(oldestKey);
+        if (oldestKey && oldestKey !== key) configRowsCache.delete(oldestKey);
       }
       return rows;
     })
     .catch((reason) => {
-      configRowsCache.delete(dataSourceId);
+      configRowsCache.delete(key);
       throw reason;
     });
-  configRowsCache.set(dataSourceId, { pending, expiresAt: 0 });
+  configRowsCache.set(key, { pending, expiresAt: 0 });
   return pending;
 }
 
