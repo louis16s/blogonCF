@@ -2,6 +2,10 @@
 
 All notable changes to blogonCF are documented here. Versions follow Semantic Versioning.
 
+## [1.2.10] - 2026-12-09
+
+- Preserve the search index and sync cursor when Notion returns a row without a page ID.
+
 ## [1.2.9] - 2026-12-09
 
 - Stop on repeated Notion block cursors and report omitted child blocks at the read limit.

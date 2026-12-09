@@ -48,6 +48,7 @@ export async function refreshContentIndex(options: {
 
     if (fullReconciliation) {
       const pages = await options.queryPublishedPosts();
+      pages.forEach(requirePageId);
       const versions = new Map((await readContentIndexVersions(db, sourceKey)).map((row) => [row.page_id, row]));
       const currentIds = new Set<string>();
       for (const page of pages) {
@@ -62,6 +63,7 @@ export async function refreshContentIndex(options: {
     } else {
       const editedAfter = new Date(Math.max(0, Date.parse(prior.cursor) - CONTENT_SYNC_OVERLAP_MS)).toISOString();
       const changedPages = await options.queryChangedPages(editedAfter);
+      changedPages.forEach(requirePageId);
       const failedVersions = await readFailedContentIndexVersions(db, sourceKey);
       const changedIds = new Set(changedPages.map((page) => normalizeNotionId(page.id) || page.id));
       const retryVersions = failedVersions.filter((row) => !changedIds.has(row.page_id));
@@ -75,6 +77,7 @@ export async function refreshContentIndex(options: {
         } else {
           const retryIds = new Set(retryVersions.map((row) => row.page_id));
           const publishedPages = await options.queryPublishedPosts();
+          publishedPages.forEach(requirePageId);
           for (const page of publishedPages) {
             if (retryIds.delete(normalizeNotionId(page.id) || page.id)) changedPages.push(page);
           }
@@ -100,6 +103,12 @@ export async function refreshContentIndex(options: {
     await writeContentSyncState(db, sourceKey, syncStartedAt, fullReconciliation);
   } catch (reason) {
     console.warn(JSON.stringify({ event: "content-index-refresh-failed", message: reason instanceof Error ? reason.message : String(reason) }));
+  }
+}
+
+function requirePageId(page: any): void {
+  if (typeof page?.id !== "string" || !page.id.trim()) {
+    throw new Error("Notion returned a content index row without a page ID");
   }
 }
 

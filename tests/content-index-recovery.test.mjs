@@ -9,6 +9,7 @@ async function loadSync(rows) {
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const writes = [];
   const deleted = [];
+  const checkpoints = [];
   const modules = {
     "../db/content-index": {
       readContentIndexVersions: async () => [...rows.values()],
@@ -22,13 +23,13 @@ async function loadSync(rows) {
     },
     "../db/content-sync-state": {
       readContentSyncState: async () => ({ cursor: new Date().toISOString(), last_full_sync_at: Date.now() }),
-      writeContentSyncState: async () => {},
+      writeContentSyncState: async (...args) => { checkpoints.push(args); },
     },
     "./notion-client": { normalizeNotionId: () => "", plain: (property) => property?.rich_text?.map((item) => item.plain_text).join("") || "" },
   };
   const sandbox = { exports: {}, require: (name) => { assert.ok(modules[name], name); return modules[name]; }, Date, console };
   vm.runInNewContext(code, sandbox);
-  return { refresh: sandbox.exports.refreshContentIndex, writes, deleted };
+  return { refresh: sandbox.exports.refreshContentIndex, writes, deleted, checkpoints };
 }
 
 const version = "2026-10-13T00:00:00.000Z";
@@ -77,4 +78,21 @@ test("retry queries exclude nonempty truncated articles and bound repair work", 
     assert.match(sql, /partial = 1 AND body = '' AND search_body = '' AND is_public = 1/);
   }
   assert.match(queries[0], /ORDER BY updated_at ASC LIMIT 20/);
+});
+
+test("full reconciliation preserves the index and cursor if any row lacks a page ID", async () => {
+  const rows = new Map([["existing", row("existing")]]);
+  const { refresh, writes, deleted, checkpoints } = await loadSync(rows);
+  await refresh({
+    db: {},
+    sourceKey: "test",
+    forceFullReconciliation: true,
+    queryPublishedPosts: async () => [page("new"), {}],
+    queryChangedPages: async () => [],
+    buildDocument: async () => recovered,
+  });
+  assert.deepEqual([...rows.keys()], ["existing"]);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(deleted, []);
+  assert.deepEqual(checkpoints, []);
 });
