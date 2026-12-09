@@ -217,8 +217,7 @@ const worker = {
   },
 };
 
-async function contentIndexSourceKey(env: Env): Promise<string> {
-  const resolvedSourceId = await resolveContentDataSourceId(env);
+function contentIndexSourceKey(env: Env, resolvedSourceId: string): string {
   return `${resolvedSourceId}:${env.NOTION_CONFIG_DATA_SOURCE_ID || DEFAULT_CONFIG_DATA_SOURCE_ID}`;
 }
 
@@ -242,17 +241,23 @@ function isClientNavigationRequest(request: Request): boolean {
 async function refreshContentIndex(env: Env, forceFullReconciliation = false): Promise<void> {
   if (!env.NOTION_TOKEN || !env.DB) return;
   try {
-    const sourceKey = await contentIndexSourceKey(env);
+    const sourceId = await resolveContentDataSourceId(env);
+    const sourceKey = contentIndexSourceKey(env, sourceId);
     await synchronizeContentIndex({
       db: env.DB,
       sourceKey,
       forceFullReconciliation,
-      queryPublishedPosts: () => queryPosts(env, undefined, 100),
-      queryChangedPages: (editedAfter) => queryChangedContentPages(env, editedAfter),
-      queryPage: (id) => notionFetch(env, `/pages/${id}`).catch((reason) => {
-        if (reason instanceof Error && reason.message.includes("Notion 404")) return null;
-        throw reason;
-      }),
+      queryPublishedPosts: () => queryPosts(env, undefined, 100, sourceId),
+      queryChangedPages: (editedAfter) => queryChangedContentPages(env, sourceId, editedAfter),
+      queryPage: async (id) => {
+        const page = await notionFetch(env, `/pages/${id}`).catch((reason) => {
+          if (reason instanceof Error && reason.message.startsWith("Notion 404:")) return null;
+          throw reason;
+        });
+        if (!page) return null;
+        const parentSourceId = normalizeNotionId(page.parent?.data_source_id);
+        return parentSourceId && parentSourceId === normalizeNotionId(sourceId) ? page : null;
+      },
       buildDocument: (page) => buildIndexedDocument(env, page),
     });
   } catch (reason) {
@@ -866,7 +871,7 @@ async function notionWordCloud(env: Env, ctx?: ExecutionContext): Promise<Respon
     if (!config.wordCloudEnabled) return error(404, "Word cloud is disabled");
     const livePosts = await cachedPublicPostMetadata(env, ctx);
     const revision = livePosts.map((page) => `${page.id}:${page.lastEditedTime}`).sort().join("|");
-    const cacheKey = `${await contentIndexSourceKey(env)}:${revision}`;
+    const cacheKey = `${contentIndexSourceKey(env, await resolveContentDataSourceId(env))}:${revision}`;
     const cached = wordCloudCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return Response.json(cached.payload, { headers: { ...jsonHeaders, "cache-control": "no-store" } });
@@ -982,7 +987,8 @@ async function notionExternalRss(env: Env, url: URL, resolvedPage?: any): Promis
 }
 
 async function getPublicCorpus(env: Env, ctx?: ExecutionContext): Promise<PublicCorpus> {
-  const sourceKey = await contentIndexSourceKey(env);
+  const sourceId = await resolveContentDataSourceId(env);
+  const sourceKey = contentIndexSourceKey(env, sourceId);
   const cacheKey = sourceKey;
   const cached = publicCorpusCache.get(cacheKey);
   if (cached?.corpus && cached.expiresAt > Date.now()) return cached.corpus;
@@ -1000,7 +1006,7 @@ async function getPublicCorpus(env: Env, ctx?: ExecutionContext): Promise<Public
   }
 
   const pending = (async () => {
-    const pages = await queryPosts(env, undefined, 100);
+    const pages = await queryPosts(env, undefined, 100, sourceId);
     const publicPages = pages.filter((page) => !plain(page.properties?.password));
     let partial = false;
     const indexedDocuments = await mapWithConcurrency(publicPages, 2, async (page) => {
@@ -1507,9 +1513,9 @@ async function queryPosts(env: Env, slug?: string, pageSize = 100, sourceId?: st
   }, Boolean(slug));
 }
 
-async function queryChangedContentPages(env: Env, editedAfter: string, pageSize = 100): Promise<any[]> {
+async function queryChangedContentPages(env: Env, sourceId: string, editedAfter: string, pageSize = 100): Promise<any[]> {
   // Include edited drafts and non-post rows so they can be removed from the index.
-  return queryContentRows(env, await resolveContentDataSourceId(env), {
+  return queryContentRows(env, sourceId, {
     filter: { timestamp: "last_edited_time", last_edited_time: { on_or_after: editedAfter } },
     page_size: pageSize,
   });

@@ -2,6 +2,11 @@
 
 All notable changes to blogonCF are documented here. Versions follow Semantic Versioning.
 
+## [1.2.7] - 2026-12-09
+
+- Keep Notion index reads and writes scoped to one data source throughout each refresh.
+- Remove failed index entries when their Notion pages move to another data source.
+
 ## [1.2.6] - 2026-12-09
 
 - Validate Notion query responses before applying index updates.
