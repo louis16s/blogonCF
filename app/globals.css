@@ -392,15 +392,18 @@ html[data-intro="playing"] .site-intro { display: grid; }
 .notion-todo input { margin-top: .52em; accent-color: var(--ink); }
 .notion-code { margin: 26px 0; }
 .notion-code pre { margin: 0; }
-.bookmark { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 12px; margin: 20px 0; padding: 13px 15px; border: 1px solid var(--line); border-radius: 10px; font-family: ui-sans-serif, sans-serif; text-decoration: none !important; }
+.bookmark { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 12px; margin: 14px 0; background: var(--surface); padding: 13px 15px; border: 1px solid var(--line); border-radius: 14px; font-family: ui-sans-serif, sans-serif; text-decoration: none !important; }
 .bookmark-preview { width: 34px; height: 34px; display: grid; place-items: center; overflow: hidden; background: var(--surface-soft); border: 1px solid var(--line); border-radius: 8px; }
+.bookmark-preview > * { grid-area: 1 / 1; }
+.bookmark-preview:has(img:not([hidden])) svg { visibility: hidden; }
 .bookmark-preview img { width: 18px; height: 18px; object-fit: contain; background: transparent; border-radius: 3px; }
 .bookmark-copy { min-width: 0; display: grid; gap: 4px; }
 .bookmark strong { overflow: hidden; color: var(--ink); font-size: 14px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
-.bookmark-copy em { display: -webkit-box; overflow: hidden; color: var(--muted); font-size: 11px; font-style: normal; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.bookmark small { overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.bookmark-copy em { display: -webkit-box; overflow: hidden; color: var(--muted); font-size: 13px; font-style: normal; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.bookmark small { overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .bookmark>svg { flex: 0 0 auto; color: var(--muted); }
-.bookmark:hover { border-color: var(--line-strong); background: var(--surface-soft); }
+.bookmark:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.bookmark:hover, .bookmark:focus-visible { border-color: var(--line-strong); background: var(--surface-soft); }
 .notion-embed { margin: 30px 0; }
 .notion-embed iframe { width: 100%; min-height: 480px; display: block; background: var(--surface-soft); border: 1px solid var(--line); border-radius: 10px; }
 .notion-media video { width: 100%; max-height: min(70vh, 720px); display: block; background: #111; border-radius: 10px; }

@@ -5,6 +5,7 @@ import { FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, use
 import type { ChildDatabase, ChildPage, ContentBlock, Post, SiteConfig } from "../data/types";
 import { withoutHiddenNotionBlocks } from "../../shared/contentVisibility.js";
 import { useArticleToc } from "./ArticleTocContext";
+import { whenNearViewport } from "./whenNearViewport";
 import { loadLinkPreview, type LinkPreview } from "./linkPreviewClient";
 import { videoEmbedUrl } from "../../shared/videoEmbed.js";
 
@@ -772,7 +773,7 @@ function bookmarkFavicon(url: string): string {
 
 function BookmarkFavicon({ url }: { url: string }) {
   const favicon = bookmarkFavicon(url);
-  return <span className="bookmark-preview" aria-hidden>{favicon ? (
+  return <span className="bookmark-preview" aria-hidden><ArrowSquareOut size={16} />{favicon ? (
     // The favicon is discovered at runtime and has no stable dimensions for next/image.
     // eslint-disable-next-line @next/next/no-img-element
     <img src={favicon} alt="" loading="lazy" onError={(event) => { event.currentTarget.hidden = true; }} />
@@ -780,24 +781,28 @@ function BookmarkFavicon({ url }: { url: string }) {
 }
 
 function BookmarkCard({ block, className }: { block: ContentBlock; className: string }) {
-  const [preview, setPreview] = useState<LinkPreview>();
+  const card = useRef<HTMLAnchorElement>(null);
+  const [result, setResult] = useState<{ url: string; preview: LinkPreview }>();
+  const preview = result && result.url === block.url ? result.preview : undefined;
   const url = block.url || "";
   const signature = block.previewSignature || "";
   useEffect(() => {
-    if (!url || !signature) return;
+    if (!url || !signature || !card.current) return;
     let active = true;
-    loadLinkPreview(url, signature)
-      .then((value) => { if (active) setPreview(value); })
-      .catch(() => undefined);
-    return () => { active = false; };
+    const stop = whenNearViewport(card.current, () => {
+      loadLinkPreview(url, signature)
+        .then((preview) => { if (active) setResult({ url, preview }); })
+        .catch(() => undefined);
+    });
+    return () => { active = false; stop(); };
   }, [signature, url]);
   if (!url) return null;
   const source = preview?.source || bookmarkSource(url);
   const title = preview?.title || block.caption || source;
   const subtitle = preview?.subtitle && preview.subtitle !== title && preview.subtitle !== source ? preview.subtitle : "";
-  return <a className={`${className} bookmark`} href={url} target="_blank" rel="noreferrer">
+  return <a ref={card} className={`${className} bookmark`} href={url} target="_blank" rel="noreferrer">
     <BookmarkFavicon url={url} />
-    <span className="bookmark-copy"><strong>{title}</strong>{subtitle ? <em>{subtitle}</em> : null}<small>{source}</small></span>
+    <span className="bookmark-copy"><strong>{title}</strong>{subtitle ? <em>{subtitle}</em> : null}{title !== source ? <small>{source}</small> : null}</span>
     <ArrowSquareOut aria-hidden size={16} />
   </a>;
 }
@@ -849,18 +854,22 @@ function ChildDatabaseBlock({ block, context, onOpenChild }: { block: ContentBlo
       const page: ChildDatabase = value.database;
       if (cursor) recordContinuationCursor(seenCursors.current, cursor, page.nextCursor);
       else seenCursors.current.clear();
-      setDatabase((previous) => cursor && previous ? { ...page, rows: [...previous.rows, ...page.rows.filter((row) => !previous.rows.some((old) => old.id === row.id))] } : page);
+      setDatabase((previous) => {
+        if (!cursor || !previous) return page;
+        const seen = new Set(previous.rows.map((row) => row.id));
+        const rows = [...previous.rows];
+        for (const row of page.rows) {
+          if (seen.has(row.id)) continue;
+          rows.push(row);
+          seen.add(row.id);
+        }
+        return { ...page, rows };
+      });
     } catch (reason) { setError(reason instanceof Error ? reason.message : "数据库读取失败"); }
     finally { inFlight.current = false; setLoading(false); }
   }, [block.databaseId, context]);
-  useEffect(() => {
-    if (!database?.nextCursor || loading || error) return;
-    const cursor = database.nextCursor;
-    const timer = window.setTimeout(() => void load(cursor), 80);
-    return () => window.clearTimeout(timer);
-  }, [database?.nextCursor, error, load, loading]);
   if (!database) return <div className="notion-child-database"><button type="button" onClick={() => void load()} disabled={loading}><FileText aria-hidden size={18} /><span><small>NOTION DATABASE</small><strong>{block.caption || "子数据库"}</strong></span><CaretRight aria-hidden size={16} /></button>{error ? <p role="alert">{error}</p> : null}</div>;
-  return <section className="notion-child-database is-open"><header><small>NOTION DATABASE</small><h3>{database.title}</h3></header><div className="notion-database-grid">{database.rows.map((row) => <article key={row.id}><h4>{row.href ? <a href={row.href}>{row.icon ? <span aria-hidden>{row.icon}</span> : null}{row.title}</a> : <button type="button" onClick={() => onOpenChild(row.id, undefined, true, context.trail)}>{row.icon ? <span aria-hidden>{row.icon}</span> : null}{row.title}</button>}</h4>{row.fields.map((field) => <p key={field.name}><small>{field.name}</small><span>{field.value}</span></p>)}</article>)}</div>{loading ? <p role="status">正在读取后续条目…</p> : null}{error ? <div className="content-retry" role="alert"><p>{error}</p><button type="button" onClick={() => void load(database.nextCursor || undefined)}>重试读取</button></div> : null}</section>;
+  return <section className="notion-child-database is-open"><header><small>NOTION DATABASE</small><h3>{database.title}</h3></header><div className="notion-database-grid">{database.rows.map((row) => <article key={row.id}><h4>{row.href ? <a href={row.href}>{row.icon ? <span aria-hidden>{row.icon}</span> : null}{row.title}</a> : <button type="button" onClick={() => onOpenChild(row.id, undefined, true, context.trail)}>{row.icon ? <span aria-hidden>{row.icon}</span> : null}{row.title}</button>}</h4>{row.fields.map((field) => <p key={field.name}><small>{field.name}</small><span>{field.value}</span></p>)}</article>)}</div><ContentPrefetchSentinel pending={Boolean(database.nextCursor)} loading={loading} error={error} onLoad={() => void load(database.nextCursor || undefined)} /></section>;
 }
 
 function Block({ block, onOpenChild, databaseContext, breadcrumb }: { block: ContentBlock; onOpenChild: OpenChild; databaseContext?: DatabaseContext; breadcrumb: string[] }) {

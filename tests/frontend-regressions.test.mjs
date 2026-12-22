@@ -93,7 +93,7 @@ test("database pages merge, stop on errors, and preserve the member authorizatio
     const body = JSON.parse(options.body);
     requests.push(body);
     if (body.cursor && fail) return Response.json({ error: "稍后重试" }, { status: 503 });
-    return Response.json({ database: { id: "database-id", title: "数据库", rows: body.cursor ? [row("row-2"), { ...row("published-row"), href: "/blog/own-password" }] : [row("row-1")], nextCursor: body.cursor ? null : "next-page" } });
+    return Response.json({ database: { id: "database-id", title: "数据库", rows: body.cursor ? [row("row-1"), row("row-2"), row("row-2"), { ...row("published-row"), href: "/blog/own-password" }] : [row("row-1")], nextCursor: body.cursor ? null : "next-page" } });
   } });
   const opened = [];
   const render = () => {
@@ -103,14 +103,19 @@ test("database pages merge, stop on errors, and preserve the member authorizatio
   let view = render();
   view.props.children[0].props.onClick();
   await new Promise(setImmediate);
-  render(); effects.forEach((effect) => effect());
+  view = render(); effects.forEach((effect) => effect());
+  assert.equal(requests.length, 1, "distant rows must not start another request");
+  const sentinel = view.props.children.at(-1);
+  assert.equal(sentinel.props.pending, true);
+  sentinel.props.onLoad();
   await new Promise(setImmediate);
   view = render(); effects.forEach((effect) => effect());
   assert.equal(requests.length, 2, "failed auto-pagination must pause");
   assert.equal(requests[1].cursor, "next-page");
   assert.deepEqual([...requests[1].trail], ["parent-id"]);
   fail = false;
-  view.props.children.at(-1).props.children[1].props.onClick();
+  assert.equal(view.props.children.at(-1).props.error, "稍后重试");
+  view.props.children.at(-1).props.onLoad();
   await new Promise(setImmediate);
   view = render();
   const rows = view.props.children[1].props.children;
@@ -123,6 +128,7 @@ test("database pages merge, stop on errors, and preserve the member authorizatio
   assert.equal(publishedLink.props.href, "/blog/own-password", "published articles must navigate through their own password gate");
   assert.equal(publishedLink.props.onClick, undefined);
   effects.forEach((effect) => effect());
+  assert.equal(view.props.children.at(-1).props.pending, false);
   assert.equal(requests.length, 3, "last page must stop fetching");
 });
 
