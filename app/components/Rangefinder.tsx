@@ -28,9 +28,16 @@ export function Rangefinder() {
         <stop offset="1" stopColor="#06040b" stopOpacity=".95"/>
       </radialGradient>
       <clipPath id="s3-base">
-        <path d="M0 0H358V133H510V0H1536V1024H0Z"/>
+        <path d="M0 0H394V105H470V0H1536V1024H0Z"/>
       </clipPath>
-      <clipPath id="s3-button"><path d="M358 60H510V133H358Z"/></clipPath>
+      <clipPath id="s3-button"><path d="M401 78H463V105H401Z"/></clipPath>
+      <clipPath id="s3-wheel"><path d="M345 219V204Q405 181 468 204V219Z"/></clipPath>
+      <clipPath id="s3-teeth"><path d="M352 208Q407 179 461 208V214Q406 195 352 214Z"/></clipPath>
+      <clipPath id="s3-rail"><rect x="344" y="194" width="125" height="25"/></clipPath>
+      <linearGradient id="s3-polish">
+        {["#373536","#b4afab","#faf9f7","#706e6c","#343130","#ceccc9","#76716e"].map((color, i) =>
+          <stop key={i} offset={i / 6} stopColor={color}/>)}
+      </linearGradient>
       <clipPath id="s3-bezel">
         <path clipRule="evenodd" d="M-222 0a222 222 0 1 0 444 0a222 222 0 1 0 -444 0M-191 0a191 191 0 1 0 382 0a191 191 0 1 0 -382 0"/>
       </clipPath>
@@ -39,16 +46,14 @@ export function Rangefinder() {
       </clipPath>
       <clipPath id="s3-pupil"><circle r="78"/></clipPath>
     </defs>
-    <g transform="translate(234 126) scale(1 .34)">
+    <g transform="translate(234 145) scale(1 .16)">
       <g className="s3-wind">
-        <path d="M0 -25L283 -38Q305 -37 305 -14V19L0 26Z" fill="url(#s3-chrome)" stroke="#4c4846" strokeWidth="3"/>
-        <path d="M209 -38H300Q311 -38 311 -22V18H209Z" fill="#211f20" stroke="#686466" strokeWidth="4"/>
+        <path d="M0 -49L312 -66Q333 -65 333 -14V39L0 49Z" fill="url(#s3-chrome)" stroke="#4c4846" strokeWidth="3"/>
+        <path d="M231 -65H323Q339 -65 339 -22V39H231Z" fill="url(#s3-chrome)" stroke="#686466" strokeWidth="4"/>
       </g>
     </g>
     <use href="#s3-body" clipPath="url(#s3-base)"/>
-    <g clipPath="url(#s3-button)">
-      <use href="#s3-body" className="s3-release"/>
-    </g>
+    <TopControls />
     <g transform="translate(841 611)">
       <g className="s3-focus" clipPath="url(#s3-collar)">
         <use href="#s3-body" x="-841" y="-611"/>
@@ -67,4 +72,48 @@ export function Rangefinder() {
       </g>
     </g>
   </svg>;
+}
+
+// S3 2000 manual pp. 4–5. Only the plunger travels inside the A/R collar.
+// Dial markings are foreshortened to the same elevation as the chrome plate.
+function TopControls() {
+  return <>
+    <g transform="translate(233 83) scale(1 .145)">
+      <ellipse rx="85" ry="80" fill="url(#s3-polish)" stroke="#565453" strokeWidth="3"/>
+      <circle r="70" fill="#c8c5c0" stroke="#393736" strokeWidth="6" strokeDasharray="1.9 8.57"/>
+      <path d="M-28 -23H28V23H-28Z" fill="#292725" stroke="#eeeae6" strokeWidth="2"/>
+      <path d="M-3 -13H3V13H-3Z" fill="#eeeae6"/>
+      <path d="M-11 81L0 59L11 81Z" fill="#922319"/>
+    </g>
+    <g clipPath="url(#s3-button)">
+      <g className="s3-release">
+        <rect x="401" y="86" width="62" height="24" fill="url(#s3-polish)"/>
+        <ellipse cx="432" cy="86" rx="28" ry="4" fill="url(#s3-polish)" stroke="#5a5450"/>
+        <ellipse cx="432" cy="86" rx="8" ry="2.4" fill="#191819"/>
+      </g>
+    </g>
+    <ellipse className="s3-collar-edge" cx="432" cy="105" rx="32" ry="1.5" fill="#4c4845"/>
+    <path d="M493 105V92L501 89L506 93V113H498Z" fill="url(#s3-polish)" stroke="#4d4847"/>
+    <g transform="translate(615 92) scale(1 .155)">
+      <circle r="93" fill="url(#s3-polish)" stroke="#4d4946" strokeWidth="3"/>
+      <circle r="85" fill="#201e1d" stroke="#d3cfca" strokeWidth="3"/>
+      {["T","B","1","2","4","8","15","30","60","125","250","500","1000"].map((speed,i) =>
+        <text key={speed} transform={`rotate(${(8-i)*360/13 + 90})`} y="-55" textAnchor="middle"
+          fontFamily="Arial,sans-serif" fontSize="14" fontWeight="bold" fill={speed==="60"?"#ed7051":"#fffaf0"}>{speed}</text>)}
+      <circle r="33" fill="url(#s3-polish)" stroke="#111" strokeWidth="5"/>
+      <circle r="21" fill="#262526"/>
+    </g>
+    <path d="M698 135L706 131V139Z" fill="#2d2927"/>
+    <path d="M523 137H706" stroke="#30302f" strokeWidth="3"/>
+    <rect x="597" y="137" width="32" height="13" rx="4" fill="#272421" stroke="#d8d4cf" strokeWidth="2"/>
+    <text x="613" y="147" fontSize="10" textAnchor="middle" fill="#fff">FX</text>
+    <g clipPath="url(#s3-rail)"><use href="#s3-body" x="-135"/></g>
+    <g transform="translate(-58 0)">
+      <g clipPath="url(#s3-wheel)"><use href="#s3-body"/></g>
+      <g clipPath="url(#s3-teeth)">
+        <path className="s3-gear" d="M300 220Q407 182 512 220" fill="none" stroke="#474440" strokeWidth="16" strokeDasharray="3 6"/>
+      </g>
+      <path className="s3-lock" d="M465 218V199L476 196H489V218Z" fill="url(#s3-polish)" stroke="#514d4b" strokeWidth="2"/>
+    </g>
+  </>;
 }

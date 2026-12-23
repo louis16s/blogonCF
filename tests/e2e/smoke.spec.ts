@@ -55,3 +55,36 @@ test("rangefinder stops down, skips and respects reduced motion", async ({ page 
   await page.reload();
   await expect(camera).toBeHidden();
 });
+
+test("S3 winds from its ready position and presses only the shutter plunger", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/");
+  const camera = page.locator("svg.intro-camera");
+  const poses = await camera.evaluate(svg => {
+    const sample = (selector: string, phase: number) => {
+      const part = svg.querySelector(selector)!;
+      const animation = part.getAnimations()[0];
+      if (animation) {
+        animation.pause();
+        animation.currentTime = 5600 * phase;
+      }
+      return new DOMMatrix(getComputedStyle(part).transform);
+    };
+    const angle = (phase: number) => {
+      const m = sample(".s3-wind", phase);
+      return Math.atan2(m.b, m.a) * 180 / Math.PI;
+    };
+    return {
+      ready: angle(.15), wound: angle(.23), resting: angle(.30),
+      plunger: [.75, .80, .84].map(t => sample(".s3-release", t).f),
+      collar: sample(".s3-collar-edge", .8).f,
+      gear: svg.querySelector(".s3-gear")?.getAnimations().length,
+    };
+  });
+  expect(poses.ready).toBeCloseTo(-15);
+  expect(poses.ready - poses.wound).toBeCloseTo(136);
+  expect(poses.resting).toBeCloseTo(0);
+  [0, 10, 0].forEach((position, i) => expect(poses.plunger[i]).toBeCloseTo(position, 2));
+  expect(poses.collar).toBe(0);
+  expect(poses.gear).toBe(1);
+});

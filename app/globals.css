@@ -134,12 +134,24 @@ html[data-intro="playing"] .site-intro { display: grid; }
   84%, 100% { opacity: 0; }
 }
 @keyframes wind-film {
-  0%, 14%, 29%, 100% { transform: rotate(0); }
-  23% { transform: rotate(-136deg); }
+  0%, 12%, 30%, 100% { transform: rotate(0); }
+  15%, 27% { transform: rotate(-15deg); }
+  23% { transform: rotate(-151deg); }
 }
 @keyframes release-button {
   0%, 75%, 84%, 100% { transform: translateY(0); }
-  79%, 81% { transform: translateY(15px); }
+  79%, 81% { transform: translateY(10px); }
+}
+.s3-gear { animation: focus-gear 5.6s var(--ease-out) both; }
+.s3-lock { animation: infinity-lock 5.6s ease both; }
+@keyframes infinity-lock {
+  0%, 52%, 59%, 100% { transform: translateY(0); }
+  54%, 56% { transform: translateY(5px); }
+}
+@keyframes focus-gear {
+  0%, 55% { stroke-dashoffset: 0; }
+  66% { stroke-dashoffset: 54; }
+  72%, 100% { stroke-dashoffset: 48; }
 }
 @keyframes focus-helicoid {
   0%, 55% { transform: rotate(-40deg); }
