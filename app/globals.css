@@ -95,7 +95,6 @@ html[data-intro="playing"] .site-intro { display: grid; }
 .s3-wind { animation: wind-film 5.6s ease-in-out both; }
 .s3-release { animation: release-button 5.6s ease-out both; }
 .s3-focus { animation: focus-helicoid 5.6s var(--ease-out) both; }
-.s3-ring { animation: aperture-ring 5.6s ease-in-out both; }
 
 .s3-curtain { position: absolute; inset: 0; pointer-events: none; background: #090908; animation: focal-plane 5.6s linear both; }
 .intro-caption { position: absolute; left: 50%; bottom: min(-2%, -32px); display: grid; gap: 4px; width: max-content; text-align: center; transform: translateX(-50%); animation: intro-caption-journey 5.35s var(--ease-soft) both; }
@@ -145,28 +144,18 @@ html[data-intro="playing"] .site-intro { display: grid; }
 .s3-gear { animation: focus-gear 5.6s var(--ease-out) both; }
 .s3-lock { animation: infinity-lock 5.6s ease both; }
 @keyframes infinity-lock {
-  0%, 52%, 59%, 100% { transform: translateY(0); }
-  54%, 56% { transform: translateY(5px); }
+  0%, 57%, 64%, 100% { transform: translateY(0); }
+  59%, 61% { transform: translateY(5px); }
 }
 @keyframes focus-gear {
-  0%, 55% { stroke-dashoffset: 0; }
-  66% { stroke-dashoffset: 54; }
-  72%, 100% { stroke-dashoffset: 48; }
+  0%, 60% { stroke-dashoffset: 0; }
+  68% { stroke-dashoffset: 54; }
+  74%, 100% { stroke-dashoffset: 48; }
 }
 @keyframes focus-helicoid {
-  0%, 55% { transform: rotate(-40deg); }
-  66% { transform: rotate(5deg); }
-  72%, 100% { transform: rotate(0); }
-}
-@keyframes aperture-ring {
-  0%, 29% { transform: rotate(-49deg); }
-  33%, 34% { transform: rotate(-42deg); }
-  37%, 38% { transform: rotate(-35deg); }
-  41%, 42% { transform: rotate(-28deg); }
-  45%, 46% { transform: rotate(-21deg); }
-  49%, 50% { transform: rotate(-14deg); }
-  53%, 54% { transform: rotate(-7deg); }
-  57%, 100% { transform: rotate(0); }
+  0%, 60% { transform: rotate(0); }
+  68% { transform: rotate(45deg); }
+  74%, 100% { transform: rotate(40deg); }
 }
 @keyframes focal-plane {
   0%, 79% { transform: translateX(-101%); }

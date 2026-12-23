@@ -88,3 +88,38 @@ test("S3 winds from its ready position and presses only the shutter plunger", as
   expect(poses.collar).toBe(0);
   expect(poses.gear).toBe(1);
 });
+
+test("S3 aperture detents align independently, then the whole lens focuses", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/");
+  const poses = await page.locator("svg.intro-camera").evaluate(node => {
+    const svg = node as SVGSVGElement;
+    svg.pauseAnimations();
+    const barrel = svg.querySelector<SVGGElement>(".s3-focus")!;
+    const index = barrel.querySelector<SVGCircleElement>(":scope > circle")!;
+    const marks = barrel.querySelectorAll<SVGTextElement>(".s3-ring text");
+    const blade = barrel.querySelector<SVGPathElement>(".s3-blade")!;
+    const angle = (matrix: DOMMatrix) => Math.atan2(matrix.b, matrix.a) * 180 / Math.PI;
+    return [.28, .335, .375, .415, .455, .495, .535, .58, .74].map((phase, i) => {
+      const focus = barrel.getAnimations()[0];
+      focus.pause();
+      focus.currentTime = phase * 5600;
+      svg.setCurrentTime(phase * 5.6);
+      const mark = marks[Math.min(i, 7)];
+      const point = new DOMPoint(0, -222).matrixTransform(index.getCTM()!);
+      const local = point.matrixTransform(mark.getCTM()!.inverse());
+      return {
+        barrel: angle(barrel.getCTM()!), offset: local.x, side: local.y,
+        diameter: Math.abs(blade.getPointAtLength(0).y) * 2,
+        stop: Number(mark.textContent),
+      };
+    });
+  });
+  expect(poses.map(p => p.stop)).toEqual([1.4, 2, 2.8, 4, 5.6, 8, 11, 16, 16]);
+  for (const [i, pose] of poses.entries()) {
+    expect(pose.barrel).toBeCloseTo(i === 8 ? 40 : 0);
+    expect(pose.offset).toBeCloseTo(0, 1);
+    expect(Math.abs(pose.side)).toBeLessThan(12);
+    expect(pose.diameter).toBeCloseTo(152 * 1.4 / pose.stop, 1);
+  }
+});

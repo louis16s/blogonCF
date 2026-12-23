@@ -410,10 +410,11 @@ test("rangefinder intro uses independent mechanical controls, lasts at least fiv
   assert.match(css, /@keyframes intro-progress/);
   assert.match(css, /html\[data-intro="playing"\] \.site-intro \{ display: grid; \}/);
   assert.match(css, /\.site-intro \{ display: none !important; \}/);
-  for (const part of ["s3-wind", "s3-focus", "s3-ring", "s3-release"]) {
+  for (const part of ["s3-wind", "s3-focus", "s3-release"]) {
     assert.ok(asset.includes(part));
     assert.ok(css.includes("." + part + " { animation:"));
   }
+  assert.match(asset, /<animateTransform attributeName="transform" type="rotate"/);
   assert.match(asset, /<animate attributeName="d"/);
   assert.match(css, /@keyframes focal-plane/);
   assert.match(favicon, /class="blade"/);

@@ -1,3 +1,5 @@
+import { INTRO_DURATION_MS } from "./introState";
+
 // The pupil radius is inversely proportional to the f-number. Adjacent
 // edges leave each vertex 40 degrees apart and meet without overlap.
 const stops = [1.4, 2, 2.8, 4, 5.6, 8, 11, 16];
@@ -6,10 +8,19 @@ function blade(f: number) {
   const x = radius * Math.tan(Math.PI / 9);
   return `M${-x} ${-radius}H${x}L${x + (90 - radius) * Math.tan(2 * Math.PI / 9)} -90H${-x}Z`;
 }
-const bladeFrames = stops.flatMap(f => [blade(f), blade(f)]).join(";");
+// Hold briefly at each detent. The visual spacing is approximate, but every
+// engraved f-number aligns with the white index at its corresponding opening.
+const stopAngle = 13;
+const frames = stops.flatMap((f, i) => [{ f, i }, { f, i }]);
+const apertureTiming = {
+  dur: `${INTRO_DURATION_MS}ms`,
+  keyTimes: "0;.29;.33;.34;.37;.38;.41;.42;.45;.46;.49;.50;.53;.54;.57;1",
+  fill: "freeze" as const,
+};
+const bladeFrames = frames.map(({ f }) => blade(f)).join(";");
+const ringFrames = frames.map(({ i }) => String(-i * stopAngle)).join(";");
 
-// All parts share the native 1536 × 1024 coordinates of the chrome body.
-// The glass stays fixed as the engraved bezel and focus collar turn around it.
+// Native coordinates of the 1536 × 1024 body, centered on the front element.
 export function Rangefinder() {
   return <svg className="intro-camera" viewBox="-192 -128 1920 1280" focusable="false">
     <defs>
@@ -41,9 +52,6 @@ export function Rangefinder() {
       <clipPath id="s3-bezel">
         <path clipRule="evenodd" d="M-222 0a222 222 0 1 0 444 0a222 222 0 1 0 -444 0M-191 0a191 191 0 1 0 382 0a191 191 0 1 0 -382 0"/>
       </clipPath>
-      <clipPath id="s3-collar">
-        <path clipRule="evenodd" d="M-253 0a253 253 0 1 0 506 0a253 253 0 1 0 -506 0M-243 0a243 243 0 1 0 486 0a243 243 0 1 0 -486 0"/>
-      </clipPath>
       <clipPath id="s3-pupil"><circle r="78"/></clipPath>
     </defs>
     <g transform="translate(234 145) scale(1 .16)">
@@ -55,20 +63,28 @@ export function Rangefinder() {
     <use href="#s3-body" clipPath="url(#s3-base)"/>
     <TopControls />
     <g transform="translate(841 611)">
-      <g className="s3-focus" clipPath="url(#s3-collar)">
-        <use href="#s3-body" x="-841" y="-611"/>
-      </g>
-      <g className="s3-ring" clipPath="url(#s3-bezel)">
-        <use href="#s3-body" x="-841" y="-611"/>
-      </g>
-      <g transform="scale(1.99)" clipPath="url(#s3-pupil)" style={{ mixBlendMode: "screen" }}>
-        {Array.from({length:9},(_,i)=><g key={i} transform={`rotate(${i*40})`}>
-          <path className="s3-blade" d={blade(1.4)} fill="url(#s3-steel)" stroke="#161619" strokeWidth="1.1">
-            <animate attributeName="d" dur="5.6s" fill="freeze" values={bladeFrames}
-              keyTimes="0;.29;.33;.34;.37;.38;.41;.42;.45;.46;.49;.50;.53;.54;.57;1"/>
-          </path>
-        </g>)}
-        <circle r="78" fill="url(#s3-depth)"/>
+      {/* The S3 internal bayonet turns the 50mm lens as one assembly.
+          Keep the body mount and studio reflections in camera coordinates. */}
+      <g className="s3-focus">
+        <g clipPath="url(#s3-bezel)">
+          <use href="#s3-body" x="-841" y="-611"/>
+        </g>
+        <g className="s3-ring">
+          <animateTransform attributeName="transform" type="rotate" values={ringFrames} {...apertureTiming}/>
+          <circle r="234" fill="none" stroke="#171515" strokeWidth="17"/>
+          <circle r="240" fill="none" stroke="#726d66" strokeWidth="3" strokeDasharray="1 4"/>
+          {stops.map((f, i) => <text key={f} transform={`rotate(${i * stopAngle - 28}) translate(0 -233) rotate(180)`}
+            textAnchor="middle" y="4.5" fontSize="13" fontFamily="Arial, sans-serif" fontWeight="600" fill="#efe6d5">{f}</text>)}
+        </g>
+        <circle transform="rotate(-28)" cy="-222" r="3.6" fill="#fffbef"/>
+        <g transform="scale(1.99)" clipPath="url(#s3-pupil)" style={{ mixBlendMode: "screen" }}>
+          {Array.from({length:9},(_,i)=><g key={i} transform={`rotate(${i*40})`}>
+            <path className="s3-blade" d={blade(1.4)} fill="url(#s3-steel)" stroke="#161619" strokeWidth="1.1">
+              <animate attributeName="d" values={bladeFrames} {...apertureTiming}/>
+            </path>
+          </g>)}
+          <circle r="78" fill="url(#s3-depth)"/>
+        </g>
       </g>
     </g>
   </svg>;
