@@ -222,6 +222,8 @@ pnpm dev
 
 Dependabot 在工作日按北京时间 08:15 检查 npm 依赖，分别为生产和开发依赖的补丁、次版本创建 PR。主版本升级单独评估。GitHub Actions 每周检查一次。
 
+[自动合并](.github/workflows/merge-patches.yml) 仅处理同仓库 Dependabot 的 npm 补丁 PR。完整 CI 的每一步都要成功，且测试过的提交和 main 基线都未改变。仅允许单个已签名提交修改 package.json 和 pnpm-lock.yaml，直接依赖须为精确的稳定补丁升级，锁文件新增版本须在已有主次版本范围内。其他更新留给人工审核。基线变化后需要 Dependabot 重新变基并通过完整 CI。
+
 每天北京时间 07:37，独立的 [依赖审计](.github/workflows/dependency-audit.yml) 检查锁文件，任何级别的漏洞都会触发提醒。常规 CI 在构建前运行 `pnpm run audit:ci`，遇到高危或严重漏洞会停止。若上游暂无兼容修复，使用 `pnpm why <包名>` 定位依赖链，检查 `pnpm-workspace.yaml` 中的版本覆盖并验证兼容性。
 
 ## 自定义域名
