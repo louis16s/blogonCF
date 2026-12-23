@@ -379,13 +379,13 @@ test("every generated word uses the same Unicode normalization as article search
   assert.equal(normalizeSearchText("  ＡＩ  "), "ai");
 });
 
-test("rangefinder intro matches the 07cd9ba sequence, lasts at least five seconds, and remains motion-safe", async () => {
+test("rangefinder intro uses independent mechanical controls, lasts at least five seconds, and remains motion-safe", async () => {
   const [layout, home, intro, css, asset, favicon] = await Promise.all([
     readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/components/IntroSequence.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
-    readFile(new URL("../public/rangefinder-intro.webp", import.meta.url)),
+    readFile(new URL("../app/components/Rangefinder.tsx", import.meta.url), "utf8"),
     readFile(new URL("../public/favicon.svg", import.meta.url), "utf8"),
   ]);
   assert.doesNotMatch(layout, /IntroSequence|INTRO_BOOTSTRAP_SCRIPT/);
@@ -399,7 +399,7 @@ test("rangefinder intro matches the 07cd9ba sequence, lasts at least five second
   assert.match(intro, /completeIntro\(document\.documentElement/);
   assert.ok(INTRO_DURATION_MS >= 5_000);
   assert.match(intro, />跳过<\/button>/);
-  assert.match(intro, /rangefinder-intro\.webp/);
+  assert.match(intro, /<Rangefinder \/>/);
   assert.match(intro, /<strong>\{title\}<\/strong>/);
   assert.doesNotMatch(intro, /FRAME 01/);
   assert.match(intro, /正在对焦生活/);
@@ -410,7 +410,12 @@ test("rangefinder intro matches the 07cd9ba sequence, lasts at least five second
   assert.match(css, /@keyframes intro-progress/);
   assert.match(css, /html\[data-intro="playing"\] \.site-intro \{ display: grid; \}/);
   assert.match(css, /\.site-intro \{ display: none !important; \}/);
-  assert.ok(asset.length > 100_000, "intro asset should be a real optimized camera render");
+  for (const part of ["s3-wind", "s3-focus", "s3-ring", "s3-release"]) {
+    assert.ok(asset.includes(part));
+    assert.ok(css.includes("." + part + " { animation:"));
+  }
+  assert.match(asset, /<animate attributeName="d"/);
+  assert.match(css, /@keyframes focal-plane/);
   assert.match(favicon, /class="blade"/);
   assert.match(favicon, /prefers-color-scheme: dark/);
 });
@@ -2257,4 +2262,34 @@ test("Notion failures do not consume password failure quota", async () => {
       assert.equal(response.status, 502);
     }
   } finally { globalThis.fetch = originalFetch; }
+});
+
+test("locked posts expose their file icon only for published pages in the active source", async () => {
+  const worker = await loadWorker();
+  const original = globalThis.fetch;
+  const id = "12345678-0000-4000-8000-123456789abc";
+  const source = "12345678-0000-4000-8000-123456789def";
+  const env = { ASSETS: assets, NOTION_TOKEN: "mock", NOTION_DATA_SOURCE_ID: source };
+  const page = { id, parent: { data_source_id: source }, icon: { type: "file", file: { url: "https://prod-files-secure.s3.us-west-2.amazonaws.com/temporary.png" } },
+    properties: { type: { select: { name: "Post" } }, status: { select: { name: "Published" } }, password: { rich_text: [{ plain_text: "private-test" }] } } };
+  globalThis.fetch = async input => {
+    const url = String(input);
+    if (url.includes("/query")) return Response.json({ results: [page] });
+    if (url.endsWith("/pages/" + id)) return Response.json(page);
+    if (url === page.icon.file.url) return new Response("image", { headers: { "content-type": "image/png" } });
+    throw new Error("unexpected upstream");
+  };
+  try {
+    const read = path => worker.fetch(new Request("http://localhost" + path), env, context);
+    const { posts } = await (await read("/api/content/posts")).json();
+    assert.equal(posts[0].locked, true);
+    assert.equal(posts[0].iconImage, "/_notion/article-icon/" + id + "?v=0");
+    assert.doesNotMatch(JSON.stringify(posts), /private-test|temporary.png/);
+    assert.equal((await read(posts[0].iconImage)).status, 200);
+    page.parent.data_source_id = id;
+    assert.equal((await read(posts[0].iconImage)).status, 404);
+    page.parent.data_source_id = source;
+    page.archived = true;
+    assert.equal((await read(posts[0].iconImage)).status, 404);
+  } finally { globalThis.fetch = original; }
 });

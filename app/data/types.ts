@@ -10,6 +10,7 @@ export type Post = {
   tags: string[];
   date: string;
   icon?: string;
+  iconImage?: string;
   locked?: boolean;
 };
 

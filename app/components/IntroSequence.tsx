@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useLayoutEffect, useState } from "react";
+import { Rangefinder } from "./Rangefinder";
 import { completeIntro, INTRO_DURATION_MS } from "./introState";
 
 export function IntroSequence({ enabled = true, title = "louis16s", subtitle = "正在对焦生活" }: { enabled?: boolean; title?: string; subtitle?: string }) {
@@ -48,12 +49,11 @@ export function IntroSequence({ enabled = true, title = "louis16s", subtitle = "
     >
       <button className="intro-skip" type="button" onClick={finish}>跳过</button>
       <div className="intro-stage" aria-hidden="true">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img className="intro-camera" src="/rangefinder-intro.webp" alt="" width="1280" height="853" fetchPriority="high" />
-        <span className="intro-lens-flash" />
+        <Rangefinder />
         <div className="intro-caption"><strong>{title}</strong><span>{subtitle}</span></div>
         <span className="intro-progress" />
       </div>
+      <span className="s3-curtain" aria-hidden="true" />
     </div>
   );
 }

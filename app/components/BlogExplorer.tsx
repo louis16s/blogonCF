@@ -1,5 +1,6 @@
 "use client";
 
+import { ArticleIcon } from "./ArticleIcon";
 import dynamic from "next/dynamic";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import {
@@ -80,6 +81,7 @@ export function BlogExplorer({ initialPosts = [], initialLinks = [], initialNoti
       bounds: { top: bounds.top, right: bounds.right, bottom: bounds.bottom, left: bounds.left, width: bounds.width, height: bounds.height },
       date: formatDate(post.date),
       icon: post.icon,
+      iconImage: post.iconImage,
       title: post.title,
     });
     const wait = (delay: number) => new Promise<void>((resolve) => {
@@ -312,7 +314,7 @@ function PostCard({ post, index, onOpen }: { post: Post; index: number; onOpen: 
       title={post.summary || undefined}
       style={{ "--card-order": Math.min(index, 8) } as CSSProperties}
     >
-      {post.icon ? <span className="post-emoji" aria-label={`Notion 图标 ${post.icon}`}>{post.icon}</span> : null}
+      {post.iconImage ? <span className="post-emoji"><ArticleIcon src={post.iconImage} /></span> : post.icon ? <span className="post-emoji" aria-label={`Notion 图标 ${post.icon}`}>{post.icon}</span> : null}
       <div className="post-card-body">
         <div className="post-card-title">
           <h3><a href={href} onClick={open}>{post.title}</a></h3>

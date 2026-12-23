@@ -99,6 +99,9 @@ const worker = {
       return withHead(request, await cachedConfigAsset(request, env, ctx, () => notionSiteIcon(env, request)));
     }
     if (url.pathname.startsWith("/_notion/config-image/") && (request.method === "GET" || request.method === "HEAD")) return withHead(request, await cachedConfigAsset(request, env, ctx, () => notionConfigImage(env, url)));
+    if (url.pathname.startsWith("/_notion/article-icon/") && (request.method === "GET" || request.method === "HEAD")) {
+      return withHead(request, await cachedConfigAsset(request, env, ctx, () => notionArticleIcon(env, url)));
+    }
     if (url.pathname.startsWith("/_notion/link-icon/") && (request.method === "GET" || request.method === "HEAD")) return withHead(request, await cachedConfigAsset(request, env, ctx, () => notionLinkIcon(env, url)));
     if (url.pathname === "/api/content/posts" && (request.method === "GET" || request.method === "HEAD")) return withHead(request, await notionPosts(env, request, ctx));
     if (url.pathname === "/api/content/navigation" && request.method === "GET") {
@@ -329,6 +332,20 @@ async function notionConfigImageByKey(env: Env, key: string, rows?: NotionConfig
   const rawUrl = configPageFileUrl(page);
   if (!rawUrl) return null;
   return fetchNotionPublicImage(rawUrl);
+}
+
+async function notionArticleIcon(env: Env, url: URL): Promise<Response> {
+  const id = normalizeNotionId(url.pathname.slice("/_notion/article-icon/".length));
+  if (!id || !env.NOTION_TOKEN) return error(404, "Icon not found");
+  try {
+    const [page, source] = await Promise.all([notionFetch(env, `/pages/${id}`), resolveContentDataSourceId(env)]);
+    const parent = normalizeNotionId(page.parent?.data_source_id);
+    if (!parent || parent !== normalizeNotionId(source) || normalizeNotionId(page.id) !== id ||
+        page.archived || page.in_trash || !isPublishedContentPage(page) || page.icon?.type !== "file") {
+      return error(404, "Icon not found");
+    }
+    return await fetchNotionPublicImage(page.icon.file?.url) || error(404, "Icon not found");
+  } catch (reason) { return notionError(reason); }
 }
 
 async function notionLinkIcon(env: Env, requestUrl: URL): Promise<Response> {
@@ -616,7 +633,7 @@ async function cachedPublicDocument(request: Request, env: Env, ctx: ExecutionCo
   keyUrl.protocol = canonical.protocol;
   keyUrl.host = canonical.host;
   keyUrl.search = "";
-  keyUrl.searchParams.set("schema", "5");
+  keyUrl.searchParams.set("schema", "6");
   const resolvedDataSourceId = env.NOTION_TOKEN
     ? await resolveContentDataSourceId(env).catch(() => env.NOTION_DATA_SOURCE_ID || DEFAULT_DATA_SOURCE_ID)
     : env.NOTION_DATA_SOURCE_ID || DEFAULT_DATA_SOURCE_ID;
@@ -803,7 +820,7 @@ async function siteBootstrapEdgeKey(env: Env, request: Request): Promise<Request
   url.host = canonical.host;
   url.pathname = "/__blog-cache/site-bootstrap";
   url.search = "";
-  url.searchParams.set("schema", "8");
+  url.searchParams.set("schema", "9");
   url.searchParams.set("data", env.NOTION_DATA_SOURCE_ID || DEFAULT_DATA_SOURCE_ID);
   url.searchParams.set("config", env.NOTION_CONFIG_DATA_SOURCE_ID || DEFAULT_CONFIG_DATA_SOURCE_ID);
   return new Request(url.toString(), { method: "GET" });
@@ -1794,6 +1811,13 @@ function blockText(blocks: any[], includeCode = false, maxChars = MAX_INDEX_CHAR
   return fragments.join("\n").slice(0, maxChars);
 }
 
+function fileIcon(page: any, kind: "article" | "link") {
+  const id = normalizeNotionId(page.id);
+  if (!id || page.icon?.type !== "file") return {};
+  const revision = Math.max(0, Date.parse(page.last_edited_time || "") || 0).toString(36);
+  return { iconImage: `/_notion/${kind}-icon/${id}?v=${revision}` };
+}
+
 function toPost(page: any) {
   const properties = page.properties || {};
   const slug = plain(properties.slug) || page.id;
@@ -1809,6 +1833,7 @@ function toPost(page: any) {
     tags: (properties.tags?.multi_select || []).map((tag: any) => tag.name).filter(Boolean),
     date: properties.date?.date?.start || page.created_time?.slice(0, 10) || "",
     icon: notionDisplayEmoji(page),
+    ...fileIcon(page, "article"),
     locked,
   };
 }
@@ -1875,7 +1900,7 @@ function toSiteLink(page: any) {
     href,
     summary: configLink ? plain(properties["备注"]) : plain(properties.summary),
     icon: notionDisplayEmoji(page),
-    ...(page.icon?.type === "file" && normalizeNotionId(page.id) ? { iconImage: `/_notion/link-icon/${normalizeNotionId(page.id)}?v=${Math.max(0, Date.parse(page.last_edited_time || "") || 0).toString(36)}` } : {}),
+    ...fileIcon(page, "link"),
     external,
     kind: rss ? "rss" as const : isInternalPage ? "nav" as const : "tool" as const,
   };

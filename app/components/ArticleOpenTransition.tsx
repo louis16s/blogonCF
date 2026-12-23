@@ -1,4 +1,5 @@
 "use client";
+import { ArticleIcon } from "./ArticleIcon";
 
 import type { CSSProperties } from "react";
 
@@ -6,6 +7,7 @@ export type ArticleOpening = {
   bounds: { top: number; right: number; bottom: number; left: number; width: number; height: number };
   date: string;
   icon?: string;
+  iconImage?: string;
   title: string;
 };
 
@@ -33,7 +35,7 @@ export function ArticleOpenTransition({ opening }: { opening: ArticleOpening | n
       <span className="article-flight-grain" aria-hidden="true" />
       <div className="article-flight-focus" aria-hidden="true">
         <span className="article-flight-aperture" />
-        <span className="article-flight-icon">{opening.icon || ""}</span>
+        <span className="article-flight-icon">{opening.iconImage ? <ArticleIcon src={opening.iconImage} /> : opening.icon || ""}</span>
         <strong>{opening.title}</strong>
         <time>{opening.date}</time>
         <span className="article-flight-meter" />

@@ -26,3 +26,28 @@ test("missing content produces an in-site error page rather than a framework ove
   await expect(page.getByText(/Notion connection is not configured|文章暂时无法读取/)).toBeVisible();
   await expect(page.locator("[data-nextjs-dialog-overlay], vite-error-overlay")).toHaveCount(0);
 });
+
+test("rangefinder stops down, skips and respects reduced motion", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "no-preference" });
+  await page.goto("/");
+  const camera = page.locator("svg.intro-camera");
+  await expect(camera).toBeVisible();
+  const measurements = await camera.evaluate((node) => {
+    const svg = node as SVGSVGElement;
+    const blade = svg.querySelector(".s3-blade") as SVGPathElement;
+    svg.pauseAnimations();
+    return [1, 2.4, 3.7].map(t => {
+      svg.setCurrentTime(t);
+      return Math.abs(blade.getPointAtLength(0).y);
+    });
+  });
+  expect(measurements[0]).toBeCloseTo(76);
+  expect(measurements[1]).toBeLessThan(40);
+  expect(measurements[1]).toBeGreaterThan(15);
+  expect(measurements[2]).toBeCloseTo(6.65);
+  await page.getByRole("button", { name: "跳过", exact: true }).click();
+  await expect(camera).toBeHidden();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.reload();
+  await expect(camera).toBeHidden();
+});
