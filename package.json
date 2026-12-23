@@ -75,7 +75,7 @@
     "tailwindcss": "4.2.1",
     "typescript": "5.9.3",
     "vinext": "0.0.50",
-    "vite": "8.2.4",
+    "vite": "8.2.6",
     "webpack": "5.112.0",
     "wrangler": "4.127.1"
   },
