@@ -211,12 +211,18 @@ pnpm dev
 | `pnpm test` | 完整构建并运行接口、渲染和安全测试 |
 | `pnpm test:e2e` | 对构建产物运行桌面和移动端浏览器测试；首次运行前执行 `pnpm exec playwright install chromium` |
 | `pnpm lint` | 运行 ESLint |
-| `pnpm audit:ci` | 完整依赖审计；仅接受带到期日的构建期 advisory 例外 |
+| `pnpm audit:ci` | 检查完整依赖树，高危、严重漏洞及审计异常会阻止 CI 通过 |
 | `pnpm deploy` | 迁移 D1 并部署已经构建的产物（供 Workers Builds 使用） |
 | `pnpm release` | 本地完整构建并部署 |
 | `pnpm cloudflare:auth` | 只检查 Wrangler 登录状态，不执行迁移或发布 |
 | `pnpm setup:cloudflare` | 新账号交互式初始化并部署 |
 | `pnpm db:generate` | 数据库结构变化后生成 D1 迁移 |
+
+### 依赖维护
+
+Dependabot 在工作日按北京时间 08:15 检查 npm 依赖，分别为生产和开发依赖的补丁、次版本创建 PR。主版本升级单独评估。GitHub Actions 每周检查一次。
+
+每天北京时间 07:37，独立的 [依赖审计](.github/workflows/dependency-audit.yml) 检查锁文件，任何级别的漏洞都会触发提醒。常规 CI 在构建前运行 `pnpm run audit:ci`，遇到高危或严重漏洞会停止。若上游暂无兼容修复，使用 `pnpm why <包名>` 定位依赖链，检查 `pnpm-workspace.yaml` 中的版本覆盖并验证兼容性。
 
 ## 自定义域名
 

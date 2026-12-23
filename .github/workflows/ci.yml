@@ -25,6 +25,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm run audit:ci
       - run: pnpm run typecheck
       - run: pnpm run lint
       - run: pnpm run build
@@ -33,4 +34,3 @@ jobs:
       - run: pnpm wrangler d1 execute DB --local --command "SELECT name FROM sqlite_master WHERE type='table' AND name='content_index'" --config wrangler.jsonc
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm run test:e2e
-      - run: pnpm run audit:ci

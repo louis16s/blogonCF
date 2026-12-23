@@ -3,19 +3,27 @@ updates:
   - package-ecosystem: npm
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
+      time: "08:15"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 8
     ignore:
-      # Major toolchain releases need coordinated migration work. Keeping them
-      # out of automated PRs prevents incompatible TypeScript/ESLint mixtures.
       - dependency-name: "*"
-        update-types:
-          - version-update:semver-major
+        update-types: ["version-update:semver-major"]
     groups:
-      production-dependencies:
+      production-patches:
         dependency-type: production
-      development-dependencies:
+        update-types: [patch]
+      development-patches:
         dependency-type: development
+        update-types: [patch]
+      production-minors:
+        dependency-type: production
+        update-types: [minor]
+      development-minors:
+        dependency-type: development
+        update-types: [minor]
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: monthly
+      interval: weekly

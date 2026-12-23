@@ -13,24 +13,21 @@ test("dependency audit policy fails closed on execution and report errors", () =
   assert.throws(() => parseAuditExecution(execution(report(), 2)), /status 2/);
 });
 
-test("dependency audit policy accepts only matching, unexpired advisory exceptions", () => {
-  const accepted = report({ 1: { severity: "high", module_name: "sharp", url: "https://github.com/advisories/GHSA-f88m-g3jw-g9cj" } });
-  assert.deepEqual(parseAuditExecution(execution(accepted, 1)), accepted);
-  assert.deepEqual(evaluateAuditReport(accepted, "2026-08-31"), []);
-  assert.deepEqual(evaluateAuditReport(accepted, "2027-01-01"), ["HIGH sharp: GHSA-f88m-g3jw-g9cj"]);
-  const unknown = report({ 1: { severity: "critical", module_name: "runtime-package", url: "https://github.com/advisories/GHSA-unknown" } });
-  assert.deepEqual(evaluateAuditReport(unknown), ["CRITICAL runtime-package: GHSA-unknown"]);
+test("all high and critical findings block CI, including formerly exempt packages", () => {
+  for (const severity of ["high", "critical"]) {
+    const finding = { severity, module_name: "sharp", url: "https://github.com/advisories/GHSA-f88m-g3jw-g9cj" };
+    const parsed = parseAuditExecution(execution(report({ 1: finding }), 1));
+    assert.deepEqual(evaluateAuditReport(parsed), [`${severity.toUpperCase()} sharp: ${finding.url}`]);
+  }
+  assert.deepEqual(evaluateAuditReport(report({ 1: { severity: "moderate" } })), []);
 });
 
-test("unpatched braces exception is limited to trusted build paths", () => {
-  const advisory = { severity: "high", module_name: "braces", url: "https://github.com/advisories/GHSA-vfj7-8cjw-p6xm",
-    findings: [{ version: "3.0.3", dev: true, paths: [".>vinext>vite-plugin-commonjs>vite-plugin-dynamic-import>fast-glob>micromatch>braces"] }] };
-  assert.deepEqual(evaluateAuditReport(report({ 1: advisory }), "2026-10-13"), []);
-  assert.equal(evaluateAuditReport(report({ 1: advisory }), "2026-11-14").length, 1);
-  assert.equal(evaluateAuditReport(report({ 1: { ...advisory, findings: [{ ...advisory.findings[0], dev: false }] } }), "2026-10-13").length, 1);
-  assert.equal(evaluateAuditReport(report({ 1: { ...advisory, findings: [{ ...advisory.findings[0], paths: [".>runtime>braces"] }] } }), "2026-10-13").length, 1);
-  const legacy = { version: "3.0.3", paths: [". > vinext@0.0.50 > vite-plugin-commonjs@0.10.4 > vite-plugin-dynamic-import@1.6.0 > fast-glob@3.3.3 > micromatch@4.0.8 > braces@3.0.3"] };
-  assert.deepEqual(evaluateAuditReport(report({ 1: { ...advisory, findings: [legacy] } }), "2026-10-13"), []);
-  assert.equal(evaluateAuditReport(report({ 1: { ...advisory, findings: [{ ...legacy, dev: false }] } }), "2026-10-13").length, 1);
-  assert.equal(evaluateAuditReport(report({ 1: { ...advisory, findings: [{ ...legacy, paths: [legacy.paths[0].replace("0.0.50", "0.0.51")] }] } }), "2026-10-13").length, 1);
+test("missing advisory details and invalid severity data cannot produce a clean audit", () => {
+  const partial = report();
+  partial.metadata.vulnerabilities.high = 1;
+  assert.equal(evaluateAuditReport(parseAuditExecution(execution(partial))).length, 1);
+  assert.throws(() => parseAuditExecution(execution(report({ 1: {} }))), /severity/);
+  assert.throws(() => parseAuditExecution(execution(report({ 1: null }))), /severity/);
+  partial.metadata.vulnerabilities.high = "0";
+  assert.throws(() => parseAuditExecution(execution(partial)), /severity/);
 });
