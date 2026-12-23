@@ -32,6 +32,10 @@ test("rangefinder stops down, skips and respects reduced motion", async ({ page 
   await page.goto("/");
   const camera = page.locator("svg.intro-camera");
   await expect(camera).toBeVisible();
+  await expect(camera.locator(".s3-blade")).toHaveCount(9);
+  const texture = await camera.locator("#s3-body").getAttribute("href");
+  expect(texture).toBe("/s3-chrome.webp");
+  expect(await page.evaluate(path => performance.getEntriesByName(new URL(path!, location.href).href).length, texture)).toBe(1);
   const measurements = await camera.evaluate((node) => {
     const svg = node as SVGSVGElement;
     const blade = svg.querySelector(".s3-blade") as SVGPathElement;
