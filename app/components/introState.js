@@ -1,4 +1,4 @@
-export const INTRO_DURATION_MS = 5600;
+export const INTRO_DURATION_MS = 6000;
 
 export const THEME_BOOTSTRAP_SCRIPT = `(() => {
   const root = document.documentElement;

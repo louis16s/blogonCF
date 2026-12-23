@@ -62,6 +62,7 @@ export function toPublicSiteConfig(pages: NotionConfigPage[]): SiteConfig {
     if (key === "CATEGORIES_ENABLED") config.categoriesEnabled = configBoolean(value, config.categoriesEnabled);
     if (key === "RSS_ENABLED") config.rssEnabled = configBoolean(value, config.rssEnabled);
     if (key === "SEARCH_ENABLED") config.searchEnabled = configBoolean(value, config.searchEnabled);
+    if (key === "INTRO_SOUND_ENABLED") config.introSoundEnabled = configBoolean(value, false);
     if (key === "INTRO_ENABLED") config.introEnabled = configBoolean(value, config.introEnabled);
     if (key === "INTRO_TITLE" && value) config.introTitle = cleanConfigText(value, 60) || config.introTitle;
     if (key === "INTRO_SUBTITLE" && value) config.introSubtitle = cleanConfigText(value, 100) || config.introSubtitle;

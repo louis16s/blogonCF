@@ -25,6 +25,7 @@ export type SiteConfig = {
   rssEnabled: boolean;
   searchEnabled: boolean;
   introEnabled: boolean;
+  introSoundEnabled: boolean;
   introTitle: string;
   introSubtitle: string;
   themeMode: ThemeMode;
@@ -72,6 +73,7 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   rssEnabled: true,
   searchEnabled: true,
   introEnabled: true,
+  introSoundEnabled: false,
   introTitle: "louis16s",
   introSubtitle: "正在对焦生活",
   themeMode: "system",

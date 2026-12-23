@@ -38,7 +38,7 @@ test("rangefinder stops down, skips and respects reduced motion", async ({ page 
   expect(await page.evaluate(path => performance.getEntriesByName(new URL(path!, location.href).href).length, texture)).toBe(1);
   const measurements = await camera.evaluate((node) => {
     const svg = node as SVGSVGElement;
-    const blade = svg.querySelector(".s3-blade") as SVGPathElement;
+    const blade = svg.querySelector("#s3-leaf") as SVGPathElement;
     svg.pauseAnimations();
     return [1, 2.4, 3.7].map(t => {
       svg.setCurrentTime(t);
@@ -66,7 +66,7 @@ test("S3 winds from its ready position and presses only the shutter plunger", as
       const animation = part.getAnimations()[0];
       if (animation) {
         animation.pause();
-        animation.currentTime = 5600 * phase;
+        animation.currentTime = 6000 * phase;
       }
       return new DOMMatrix(getComputedStyle(part).transform);
     };
@@ -78,6 +78,7 @@ test("S3 winds from its ready position and presses only the shutter plunger", as
       ready: angle(.15), wound: angle(.23), resting: angle(.30),
       plunger: [.75, .80, .84].map(t => sample(".s3-release", t).f),
       collar: sample(".s3-collar-edge", .8).f,
+      counter: sample(".s3-counter", .27).b,
       gear: svg.querySelector(".s3-gear")?.getAnimations().length,
     };
   });
@@ -87,6 +88,7 @@ test("S3 winds from its ready position and presses only the shutter plunger", as
   [0, 10, 0].forEach((position, i) => expect(poses.plunger[i]).toBeCloseTo(position, 2));
   expect(poses.collar).toBe(0);
   expect(poses.gear).toBe(1);
+  expect(poses.counter).toBeGreaterThan(.14);
 });
 
 test("S3 aperture detents align independently, then the whole lens focuses", async ({ page }) => {
@@ -98,13 +100,13 @@ test("S3 aperture detents align independently, then the whole lens focuses", asy
     const barrel = svg.querySelector<SVGGElement>(".s3-focus")!;
     const index = barrel.querySelector<SVGCircleElement>(":scope > circle")!;
     const marks = barrel.querySelectorAll<SVGTextElement>(".s3-ring text");
-    const blade = barrel.querySelector<SVGPathElement>(".s3-blade")!;
+    const blade = barrel.querySelector<SVGPathElement>("#s3-leaf")!;
     const angle = (matrix: DOMMatrix) => Math.atan2(matrix.b, matrix.a) * 180 / Math.PI;
-    return [.28, .335, .375, .415, .455, .495, .535, .58, .74].map((phase, i) => {
+    return [.26, .305, .345, .385, .425, .465, .505, .545, .74].map((phase, i) => {
       const focus = barrel.getAnimations()[0];
       focus.pause();
-      focus.currentTime = phase * 5600;
-      svg.setCurrentTime(phase * 5.6);
+      focus.currentTime = phase * 6000;
+      svg.setCurrentTime(phase * 6);
       const mark = marks[Math.min(i, 7)];
       const point = new DOMPoint(0, -222).matrixTransform(index.getCTM()!);
       const local = point.matrixTransform(mark.getCTM()!.inverse());

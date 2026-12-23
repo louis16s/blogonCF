@@ -177,7 +177,7 @@ Notion 自动转换出的 `———[hide]———` 也会被识别。标记和
 | 04 · 主题配色 | `LIGHT_BACKGROUND`、`LIGHT_SURFACE`、`LIGHT_TEXT`、`LIGHT_ACCENT` | 可选的浅色主题覆盖色，只接受完整的 `#RRGGBB` |
 | 04 · 主题配色 | `DARK_BACKGROUND`、`DARK_SURFACE`、`DARK_TEXT`、`DARK_ACCENT` | 可选的深色主题覆盖色，只接受完整的 `#RRGGBB` |
 | 05 · 首页 | `POST_COUNT_TEXT` | 文章数量文案，使用 `{count}` 作为数量占位符 |
-| 05 · 首页 | `INTRO_ENABLED`、`INTRO_TITLE`、`INTRO_SUBTITLE` | 首页开屏动画开关与文字 |
+| 05 · 首页 | `INTRO_ENABLED`、`INTRO_SOUND_ENABLED`、`INTRO_TITLE`、`INTRO_SUBTITLE` | 首页开屏动画与文字。音效默认关闭，设为 true 后访客可点击开启 |
 | 06 · 页脚与链接 | `FOOTER_CREDIT`、`FOOTER_QUOTES` | 页脚来源说明和随机短句；每行短句以 `主句｜副句` 保存 |
 | 06 · 页脚与链接 | `REPOSITORY_URL` | 侧栏项目仓库地址，仅接受 GitHub HTTPS 仓库链接 |
 | 99 · 高级设置 | `NOTION_DATA_SOURCE_ID` | 文章/Page/Link 数据源 ID；启用后优先于 Worker 的同名普通变量 |

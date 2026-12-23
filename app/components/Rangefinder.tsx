@@ -6,7 +6,7 @@ const stops = [1.4, 2, 2.8, 4, 5.6, 8, 11, 16];
 function blade(f: number) {
   const radius = 76 * 1.4 / f;
   const x = radius * Math.tan(Math.PI / 9);
-  return `M${-x} ${-radius}H${x}L${x + (90 - radius) * Math.tan(2 * Math.PI / 9)} -90H${-x}Z`;
+  return `M${-x} ${-radius}Q0 ${-radius + Math.min(1.25, x * .12)} ${x} ${-radius}L${x + (90 - radius) * Math.tan(2 * Math.PI / 9)} -90H${-x}Z`;
 }
 // Hold briefly at each detent. The visual spacing is approximate, but every
 // engraved f-number aligns with the white index at its corresponding opening.
@@ -14,7 +14,7 @@ const stopAngle = 13;
 const frames = stops.flatMap((f, i) => [{ f, i }, { f, i }]);
 const apertureTiming = {
   dur: `${INTRO_DURATION_MS}ms`,
-  keyTimes: "0;.29;.33;.34;.37;.38;.41;.42;.45;.46;.49;.50;.53;.54;.57;1",
+  keyTimes: "0;.27;.30;.31;.34;.35;.38;.39;.42;.43;.46;.47;.50;.51;.54;1",
   fill: "freeze" as const,
 };
 const bladeFrames = frames.map(({ f }) => blade(f)).join(";");
@@ -30,6 +30,17 @@ export function Rangefinder() {
         <stop offset=".45" stopColor="#aaa6a4"/><stop offset=".82" stopColor="#696564"/>
         <stop offset="1" stopColor="#252326"/>
       </linearGradient>
+      <clipPath id="s3-chassis"><use href="#s3-silver"/></clipPath>
+      <path id="s3-silver" d="M163 240H735L790 165H1370V365H1100L1060 310H635L557 378H163Z M100 901H1430V952H100Z M505 239H624V333H505Z M1065 192H1340V360H1065Z" clipRule="evenodd"/>
+      <linearGradient id="s3-glint">
+        <stop stopColor="white" stopOpacity="0"/><stop offset=".5" stopColor="#fff7dc" stopOpacity=".23"/><stop offset="1" stopColor="white" stopOpacity="0"/>
+      </linearGradient>
+      <radialGradient id="s3-coating">
+        <stop stopColor="#d4bdff" stopOpacity=".29"/><stop offset="1" stopColor="#896edf" stopOpacity="0"/>
+      </radialGradient>
+      <pattern id="s3-grain" width="4" height="3" patternUnits="userSpaceOnUse">
+        <path d="M0 1H4" stroke="#c2bfd0" strokeOpacity=".09" strokeWidth=".6"/>
+      </pattern>
       <linearGradient id="s3-steel" x2=".65" y2="1">
         <stop stopColor="#16141a"/><stop offset=".4" stopColor="#48454b"/>
         <stop offset=".78" stopColor="#25252a"/><stop offset="1" stopColor="#101115"/>
@@ -61,6 +72,9 @@ export function Rangefinder() {
       </g>
     </g>
     <use href="#s3-body" clipPath="url(#s3-base)"/>
+    <g clipPath="url(#s3-chassis)" opacity=".75">
+      <rect className="s3-glint" x="-600" y="120" width="540" height="850" fill="url(#s3-glint)"/>
+    </g>
     <TopControls />
     <g transform="translate(841 611)">
       {/* The S3 internal bayonet turns the 50mm lens as one assembly.
@@ -78,13 +92,21 @@ export function Rangefinder() {
         </g>
         <circle transform="rotate(-28)" cy="-222" r="3.6" fill="#fffbef"/>
         <g transform="scale(1.99)" clipPath="url(#s3-pupil)" style={{ mixBlendMode: "screen" }}>
-          {Array.from({length:9},(_,i)=><g key={i} transform={`rotate(${i*40})`}>
-            <path className="s3-blade" d={blade(1.4)} fill="url(#s3-steel)" stroke="#161619" strokeWidth="1.1">
+          <defs>
+            <path id="s3-leaf" d={blade(1.4)}>
               <animate attributeName="d" values={bladeFrames} {...apertureTiming}/>
             </path>
+          </defs>
+          {Array.from({length:9},(_,i)=><g key={i} transform={`rotate(${i*40})`}>
+            <use className="s3-blade" href="#s3-leaf" fill="url(#s3-steel)" stroke="#161619" strokeWidth="1.1"/>
+            <use href="#s3-leaf" fill="url(#s3-grain)"/>
           </g>)}
           <circle r="78" fill="url(#s3-depth)"/>
         </g>
+      </g>
+      <g className="s3-reflection" transform="rotate(-42)">
+        <ellipse cx="0" cy="-145" rx="84" ry="23" fill="url(#s3-coating)"/>
+        <ellipse cx="0" cy="151" rx="67" ry="12" fill="url(#s3-glint)" opacity=".35"/>
       </g>
     </g>
   </svg>;
@@ -96,9 +118,15 @@ function TopControls() {
   return <>
     <g transform="translate(233 83) scale(1 .145)">
       <ellipse rx="85" ry="80" fill="url(#s3-polish)" stroke="#565453" strokeWidth="3"/>
-      <circle r="70" fill="#c8c5c0" stroke="#393736" strokeWidth="6" strokeDasharray="1.9 8.57"/>
+      <circle className="s3-counter" r="70" fill="#c8c5c0" stroke="#393736" strokeWidth="6" strokeDasharray="1.9 8.57"/>
       <path d="M-28 -23H28V23H-28Z" fill="#292725" stroke="#eeeae6" strokeWidth="2"/>
-      <path d="M-3 -13H3V13H-3Z" fill="#eeeae6"/>
+      <clipPath id="s3-count-window"><rect x="-26" y="-22" width="52" height="44"/></clipPath>
+      <g clipPath="url(#s3-count-window)" fill="#fff" fontSize="37" fontWeight="600" textAnchor="middle">
+        <g className="s3-count">
+          <text y="13">1</text>
+          <text y="57">2</text>
+        </g>
+      </g>
       <path d="M-11 81L0 59L11 81Z" fill="#922319"/>
     </g>
     <g clipPath="url(#s3-button)">
