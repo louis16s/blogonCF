@@ -11,6 +11,7 @@ export type ArticlePayload = {
   truncated?: boolean;
   locked?: boolean;
   error?: string;
+  retryAfter?: number;
   status?: number;
   config?: SiteConfig;
   links?: SiteLink[];

@@ -2,6 +2,13 @@
 
 All notable changes to blogonCF are documented here. Versions follow Semantic Versioning.
 
+## [1.2.12] - 2026-12-30
+
+- Keep attachment names and long inline code inside the article column. Hide signed URLs from attachment labels.
+- Open Google Maps share links with a map card and provide a source link for other embeds.
+- Reserve space for offscreen photos, share concurrent Notion metadata reads and retry transient media failures. Keep media access checks per request.
+- Respect Notion cooldowns on article and chapter reads without replaying password submissions.
+
 ## [1.2.11] - 2026-12-30
 
 - Load a single responsive camera texture and synchronize the S3 intro with image decoding. Respect reduced motion, early skip, and slow or missing assets.

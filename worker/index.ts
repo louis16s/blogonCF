@@ -18,7 +18,7 @@ import { decodeRouteSegment } from "../shared/url";
 import { externalLinkPreview, extractExternalUrls, fetchExternalFeed, isSafeExternalUrl, signPreviewUrl, type ExternalFeed } from "./external-content";
 import { CONFIG_IMAGE_KEYS, NOTION_FILE_HOSTS, configPageFileUrl, configPageKey, configPageValue, isConfigLinkPage, toPublicSiteConfig, type NotionConfigPage } from "./site-config";
 import { createChildAccessSignature, createMediaAccessSignature, createUnlockCookie, hasUnlockSession, verifyChildAccessSignature, verifyMediaAccessSignature } from "./unlock-session";
-import { normalizeNotionCursor, normalizeNotionId, notionFetch, plain, richText, title } from "./notion-client";
+import { normalizeNotionCursor, normalizeNotionId, NotionBackoffError, notionFetch, plain, retryDelay, richText, title, waitBeforeRetry } from "./notion-client";
 import { readNotionPageMetadata } from "./notion-metadata";
 
 interface Env {
@@ -68,7 +68,7 @@ const headingJobCache = new Map<string, HeadingIndexJob>();
 const headingBatches = new Map<string, Promise<{ complete: boolean; headings: HeadingSummary[] }>>();
 const configRowsCache = new Map<string, { expiresAt: number; rows?: NotionConfigPage[]; pending?: Promise<NotionConfigPage[]> }>();
 const publicResponseLoads = new Map<string, Promise<Response>>();
-const publishedPageLookups = new Map<string, Promise<any | null>>();
+const pendingLookups = new Map<string, Promise<any>>();
 
 type WordCloudPayload = { words: ReturnType<typeof buildWordCloud>; cities: ReturnType<ReturnType<typeof createCityCollector>["getCities"]>; sourceCount: number; partial: boolean; source: "d1" | "notion" };
 type SearchDocument = ReturnType<typeof toPost> & { body: string; searchBody: string };
@@ -174,6 +174,7 @@ const worker = {
         const status = payload.status && payload.status >= 400 && rendered.status < 400 ? payload.status : rendered.status;
         const responseHeaders = new Headers(rendered.headers);
         responseHeaders.set("cache-control", payload.post?.locked ? "private, no-store" : "no-store");
+        if (status === 503 && payload.retryAfter) responseHeaders.set("retry-after", String(payload.retryAfter));
         return secureDocumentResponse(new Response(rendered.body, { status, headers: responseHeaders }), url);
       }
       finally { clearArticlePayload(key); }
@@ -401,6 +402,12 @@ async function readLimitedBytes(body: ReadableStream<Uint8Array>, limit: number)
   return output.buffer as ArrayBuffer;
 }
 
+// Only concurrent reads of the same Notion object can share parsed metadata.
+// Each request still checks versions, ancestry, publication and its own session.
+function mediaObject(env: Env, path: string) {
+  return pendingLookup(JSON.stringify(["media", env.NOTION_TOKEN, path]), () => notionFetch(env, path));
+}
+
 async function blockBelongsToPage(env: Env, block: any, ownerPageId: string): Promise<boolean> {
   let parent = block?.parent;
   for (let depth = 0; depth < 24; depth++) {
@@ -408,7 +415,7 @@ async function blockBelongsToPage(env: Env, block: any, ownerPageId: string): Pr
     if (pageParentId) return pageParentId === ownerPageId;
     const blockParentId = normalizeNotionId(parent?.block_id);
     if (!blockParentId) return false;
-    const parentBlock = await notionFetch(env, `/blocks/${blockParentId}`);
+    const parentBlock = await mediaObject(env, `/blocks/${blockParentId}`);
     if (parentBlock?.archived || parentBlock?.in_trash) return false;
     parent = parentBlock.parent;
   }
@@ -445,7 +452,21 @@ function limitMediaStream(body: ReadableStream<Uint8Array>, maximumBytes: number
   }));
 }
 
-async function notionMedia(request: Request, env: Env): Promise<Response> {
+async function fetchMediaSource(source: URL, request: Request, headers: Headers): Promise<Response> {
+  const read = () => fetch(source, {
+    method: request.method, headers, redirect: "manual",
+    signal: AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]),
+  });
+  const response = await read();
+  if (![502, 503, 504].includes(response.status)) return response;
+  const delay = retryDelay(response.headers.get("retry-after")) ?? 350 + Math.random() * 250;
+  if (delay > 3000) return response;
+  await response.body?.cancel();
+  await waitBeforeRetry(delay, request.signal);
+  return read();
+}
+
+async function notionMedia(request: Request, env: Env, retry = true): Promise<Response> {
   if (!env.NOTION_TOKEN) return error(503, "Notion connection is not configured");
   const requestUrl = new URL(request.url);
   const blockId = normalizeNotionId(requestUrl.searchParams.get("id"));
@@ -460,9 +481,9 @@ async function notionMedia(request: Request, env: Env): Promise<Response> {
   if (!await verifyMediaAccessSignature(env.NOTION_TOKEN, rootPageId, ownerPageId, blockId, rootVersion, ownerVersion, expiresAt, privateSlug, suppliedSignature)) return error(403, "Media URL is not authorized");
   try {
     const [rootPage, ownerPage, block] = await Promise.all([
-      notionFetch(env, `/pages/${rootPageId}`),
-      ownerPageId === rootPageId ? Promise.resolve(null) : notionFetch(env, `/pages/${ownerPageId}`),
-      notionFetch(env, `/blocks/${blockId}`),
+      mediaObject(env, `/pages/${rootPageId}`),
+      ownerPageId === rootPageId ? Promise.resolve(null) : mediaObject(env, `/pages/${ownerPageId}`),
+      mediaObject(env, `/blocks/${blockId}`),
     ]);
     const resolvedOwner = ownerPage || rootPage;
     if (rootPage?.object !== "page" || rootPage.archived || rootPage.in_trash || rootPage.last_edited_time !== rootVersion) return error(404, "Media parent is no longer available");
@@ -485,7 +506,7 @@ async function notionMedia(request: Request, env: Env): Promise<Response> {
     const upstreamHeaders = new Headers();
     const range = request.headers.get("range");
     if (range && /^bytes=\d*-\d*(?:,\d*-\d*)*$/.test(range)) upstreamHeaders.set("range", range);
-    const response = await fetch(source, { method: request.method, headers: upstreamHeaders, redirect: "manual", signal: AbortSignal.timeout(10_000) });
+    const response = await fetchMediaSource(source, request, upstreamHeaders);
     if (!response.ok || (request.method === "GET" && !response.body)) return error(response.status || 502, "Media is temporarily unavailable");
     const contentType = response.headers.get("content-type")?.split(";", 1)[0].toLocaleLowerCase();
     if (!contentType || !validMediaContentType(block.type, contentType)) return error(415, "Unsupported media response");
@@ -518,6 +539,15 @@ async function notionMedia(request: Request, env: Env): Promise<Response> {
     headers.delete("set-cookie");
     return request.method === "HEAD" ? new Response(null, { status: output.status, headers }) : new Response(output.body, { status: output.status, headers });
   } catch (reason) {
+    if (reason instanceof NotionBackoffError) {
+      // A native image cannot act on Retry-After. Revalidate everything once
+      // after the cooldown, including the signature and the current password.
+      if (retry && reason.retryAfter <= 60 && !request.signal.aborted) {
+        await waitBeforeRetry(reason.retryAfter * 1000 + Math.floor(Math.random() * 500), request.signal);
+        return notionMedia(request, env, false);
+      }
+      return notionError(reason);
+    }
     console.error(reason instanceof Error ? reason.message : "Notion media fetch failed");
     return error(502, "Media is temporarily unavailable");
   }
@@ -1581,14 +1611,17 @@ async function findPost(env: Env, slug: string): Promise<any | null> {
   });
 }
 
-async function lookupPublishedPage(env: Env, kind: "post" | "page", slug: string, load: () => Promise<any | null>): Promise<any | null> {
-  const key = `${env.NOTION_TOKEN}:${env.NOTION_DATA_SOURCE_ID}:${env.NOTION_CONFIG_DATA_SOURCE_ID}:${kind}:${slug}`;
-  const active = publishedPageLookups.get(key);
+function lookupPublishedPage(env: Env, kind: "post" | "page", slug: string, load: () => Promise<any | null>): Promise<any | null> {
+  return pendingLookup(JSON.stringify([kind, env.NOTION_TOKEN, env.NOTION_DATA_SOURCE_ID, env.NOTION_CONFIG_DATA_SOURCE_ID, slug]), load);
+}
+
+async function pendingLookup(key: string, load: () => Promise<any>): Promise<any> {
+  const active = pendingLookups.get(key);
   if (active) return active;
   const pending = load();
-  publishedPageLookups.set(key, pending);
+  pendingLookups.set(key, pending);
   try { return await pending; }
-  finally { if (publishedPageLookups.get(key) === pending) publishedPageLookups.delete(key); }
+  finally { pendingLookups.delete(key); }
 }
 
 async function querySiteLinks(env: Env, sourceId?: string): Promise<any[]> {
@@ -2109,7 +2142,8 @@ function normalizeBlock(raw: any): any | null {
     case "bookmark": case "embed": case "video": case "file": case "pdf": case "audio": case "link_preview": {
       const url = safeResourceUrl(value.url || value.external?.url || value.file?.url, type === "embed");
       const normalizedType = type === "link_preview" ? "bookmark" : type;
-      const caption = richText(value.caption) || (normalizedType === "bookmark" ? bookmarkTitle(url) : "");
+      const fileName = normalizedType === "file" && typeof value.name === "string" ? value.name.trim() : "";
+      const caption = richText(value.caption) || fileName || (normalizedType === "bookmark" ? bookmarkTitle(url) : "");
       return { ...base, type: normalizedType, url, caption };
     }
     case "child_page": return { ...base, caption: value.title || "子页面", pageId: normalizeNotionId(raw.id) };
@@ -2234,6 +2268,11 @@ function renderRouteSlug(pathSegment: string): string {
 
 function error(status: number, message: string) { return Response.json({ error: message }, { status, headers: { ...jsonHeaders, "cache-control": "no-store" } }); }
 function notionError(reason: unknown) {
+  if (reason instanceof NotionBackoffError) {
+    return Response.json({ error: "内容源请求较多，请稍后重试。", retryAfter: reason.retryAfter }, {
+      status: 503, headers: { ...jsonHeaders, "cache-control": "no-store", "retry-after": String(reason.retryAfter) },
+    });
+  }
   const message = reason instanceof Error ? reason.message : "Notion request failed";
   console.error(message);
   return error(502, "文章暂时无法读取");

@@ -42,3 +42,21 @@ test("cancels retry backoff when the caller aborts", async (t) => {
   );
   assert.equal(fetch.mock.callCount(), 1);
 });
+
+test("Notion 529 respects the body cooldown when a proxy omits Retry-After", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ additional_data: { retry_after: 17 } }, { status: 529 }),
+  );
+  await assert.rejects(notionFetch({ NOTION_TOKEN: "test" }, "/pages/page"), { retryAfter: 17 });
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("Notion 529 retries a short cooldown once and prefers the HTTP header", async (t) => {
+  let attempts = 0;
+  t.mock.method(globalThis, "fetch", async () => ++attempts === 1
+    ? Response.json({ additional_data: { retry_after: 45 } }, { status: 529, headers: { "Retry-After": "0" } })
+    : Response.json({ id: "page" }));
+  const page = await notionFetch({ NOTION_TOKEN: "test" }, "/pages/page");
+  assert.equal(page.id, "page");
+  assert.equal(attempts, 2);
+});

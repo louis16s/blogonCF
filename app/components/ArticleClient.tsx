@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, ArrowSquareOut, CaretRight, Eye, EyeSlash, FileText, LockKey, Rss } from "@phosphor-icons/react";
+import { ArrowLeft, ArrowRight, ArrowSquareOut, CaretRight, Eye, EyeSlash, FileText, LockKey, MapPin, Rss } from "@phosphor-icons/react";
 import { FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChildDatabase, ChildPage, ContentBlock, Post, SiteConfig } from "../data/types";
 import { withoutHiddenNotionBlocks } from "../../shared/contentVisibility.js";
@@ -19,6 +19,7 @@ type ArticleClientProps = {
   initialNextCursor?: string;
   initialLocked?: boolean;
   initialError?: string;
+  initialRetryAfter?: number;
   initialTruncated?: boolean;
   siteConfig?: SiteConfig;
 };
@@ -40,8 +41,18 @@ function abortableDelay(delay: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+// Only replay read-only requests. Password submissions never enter this path.
+async function readContent(endpoint: string, init: RequestInit & { signal: AbortSignal }): Promise<Response> {
+  const response = await fetch(endpoint, init);
+  const seconds = Number(response.headers.get("retry-after"));
+  if (response.status !== 503 || !(seconds > 0 && seconds <= 60)) return response;
+  await response.body?.cancel();
+  await abortableDelay(seconds * 1000, init.signal);
+  return fetch(endpoint, init);
+}
+
 async function requestChildPage(endpoint: string, payload: Record<string, unknown>, signal: AbortSignal): Promise<ChildPage> {
-  const send = (body: Record<string, unknown>) => fetch(endpoint, {
+  const send = (body: Record<string, unknown>) => readContent(endpoint, {
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/json" },
@@ -64,7 +75,7 @@ async function requestHeadings(endpoint: string, signal: AbortSignal, payload?: 
   // after each bounded batch, so allow enough polls for large nested pages
   // while keeping the number of extra invocations finite.
   for (let attempt = 0; attempt < 12; attempt++) {
-    const response = await fetch(`${endpoint}?headings=1`, {
+    const response = await readContent(`${endpoint}?headings=1`, {
       credentials: "same-origin", signal,
       ...(payload ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) } : {}),
     });
@@ -110,7 +121,7 @@ function childContinuationSet(seen: Map<string, Set<string>>, id: string): Set<s
   return page;
 }
 
-export function ArticleClient({ slug, contentKind = "post", initialPost, initialBlocks = [], initialHeadings = [], initialHeadingsPending = false, initialNextCursor, initialLocked = false, initialError = "", initialTruncated = false, siteConfig }: ArticleClientProps) {
+export function ArticleClient({ slug, contentKind = "post", initialPost, initialBlocks = [], initialHeadings = [], initialHeadingsPending = false, initialNextCursor, initialLocked = false, initialError = "", initialRetryAfter = 0, initialTruncated = false, siteConfig }: ArticleClientProps) {
   const articleToc = useArticleToc();
   const [post, setPost] = useState<Post | undefined>(initialPost);
   const [blocks, setBlocks] = useState<ContentBlock[]>(initialBlocks);
@@ -118,6 +129,7 @@ export function ArticleClient({ slug, contentKind = "post", initialPost, initial
   const [locked, setLocked] = useState(initialLocked);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(initialError);
+  const [retryPending, setRetryPending] = useState(!initialPost && initialRetryAfter > 0 && initialRetryAfter <= 60);
   const [truncated, setTruncated] = useState(initialTruncated);
   const [nextCursor, setNextCursor] = useState(initialNextCursor);
   const [continuationLoading, setContinuationLoading] = useState(false);
@@ -299,7 +311,7 @@ export function ArticleClient({ slug, contentKind = "post", initialPost, initial
     setContinuationError("");
     setContinuationLoading(true);
     const endpoint = `${contentEndpoint}/${encodeURIComponent(slug)}?cursor=${encodeURIComponent(nextCursor)}`;
-    fetch(endpoint, { credentials: "same-origin", signal: controller.signal })
+    readContent(endpoint, { credentials: "same-origin", signal: controller.signal })
       .then(async (response) => {
         const data = await response.json();
         if (controller.signal.aborted) return;
@@ -347,10 +359,9 @@ export function ArticleClient({ slug, contentKind = "post", initialPost, initial
     return () => window.cancelAnimationFrame(frame);
   }, [activeChild, childContinuationError, childContinuationLoading, childOpening, continuationError, continuationLoading, loadMoreChild, loadMoreContent, locked, nextCursor, pendingHeadingId, setPendingHeadingId]);
 
-  // The initial document always comes from SSR. Only explicit retries and
-  // password submissions can replace it after hydration.
-  const load = async (password?: string) => {
+  const load = useCallback(async (password?: string) => {
     if (rootRequestRef.current) return;
+    setRetryPending(false);
     const controller = new AbortController();
     rootRequestRef.current = controller;
     const { signal } = controller;
@@ -386,7 +397,14 @@ export function ArticleClient({ slug, contentKind = "post", initialPost, initial
         if (!signal.aborted) setLoading(false);
       }
     }
-  };
+  }, [contentEndpoint, contentKind, slug]);
+
+  // Never refetch a valid SSR document. Honor an explicit upstream cooldown once.
+  useEffect(() => {
+    if (!retryPending || post) return;
+    const timer = window.setTimeout(() => void load(), initialRetryAfter * 1000);
+    return () => window.clearTimeout(timer);
+  }, [initialRetryAfter, load, post, retryPending]);
 
   useEffect(() => {
     if (locked || !post) return;
@@ -441,6 +459,7 @@ export function ArticleClient({ slug, contentKind = "post", initialPost, initial
   };
 
   if (loading && !post) return <p className="article-state">正在从 Notion 读取{contentKind === "page" ? "页面" : "文章"}…</p>;
+  if (retryPending && !post) return <p className="article-state" role="status">内容源请求较多，稍后会自动重试。</p>;
   if (!post) return <div className="article-state content-retry">
     <p role="status">{error || (contentKind === "page" ? "没有找到这个页面。" : "没有找到这篇文章。")}</p>
     {error ? <button type="button" onClick={() => void load()}>重试读取</button> : null}
@@ -650,10 +669,46 @@ function BookmarkCard({ block, className }: { block: ContentBlock; className: st
   </a>;
 }
 
+function ResourceLink({ url, caption, map = false }: { url: string; caption?: string; map?: boolean }) {
+  const Icon = map ? MapPin : FileText;
+  const action = map ? "在 Google 地图中打开" : "下载附件";
+  return <a className="bookmark resource-link" href={url} target="_blank" rel="noreferrer">
+    <span className="bookmark-preview" aria-hidden><Icon size={18} /></span>
+    <span className="bookmark-copy"><strong>{caption || action}</strong>{caption && caption !== action ? <small>{action}</small> : null}</span>
+    <ArrowSquareOut aria-hidden size={16} />
+  </a>;
+}
+
+function NotionEmbed({ url, caption, className }: { url: string; caption?: string; className: string }) {
+  // Maps share links redirect to the full app and cannot serve as iframe players.
+  const parsed = new URL(url, "https://localhost");
+  if (parsed.hostname === "maps.app.goo.gl" || (parsed.hostname === "goo.gl" && parsed.pathname.startsWith("/maps/"))) {
+    return <ResourceLink url={url} caption={caption} map />;
+  }
+  return <figure className={`${className} notion-embed`}>
+    <iframe src={url} title={caption || "Notion 嵌入内容"} loading="lazy" allowFullScreen sandbox="allow-forms allow-popups allow-same-origin allow-scripts" />
+    <a className="media-source-link" href={url} target="_blank" rel="noreferrer">打开原网页<ArrowSquareOut aria-hidden size={15} /></a>
+    {caption ? <figcaption>{caption}</figcaption> : null}
+  </figure>;
+}
+
 function NotionImage({ src, alt, caption }: { src: string; alt: string; caption?: string }) {
-  // Signed Notion URLs do not provide dimensions required by next/image.
-  // eslint-disable-next-line @next/next/no-img-element
-  return <figure><img src={src} alt={alt} loading="lazy" decoding="async" />{caption ? <figcaption>{caption}</figcaption> : null}</figure>;
+  const [failed, setFailed] = useState(false);
+  const checkImage = useCallback((image: HTMLImageElement | null) => {
+    // SSR images can finish (or fail) before React attaches event listeners.
+    if (image?.complete && !image.naturalWidth) setFailed(true);
+  }, []);
+  return <figure className="notion-photo">
+    {failed ? <div className="content-retry">
+      <p role="status">图片暂时无法显示</p>
+      <button type="button" onClick={() => setFailed(false)}>重新加载图片</button>
+    </div> : (
+      // Signed Notion URLs do not provide dimensions required by next/image.
+      // eslint-disable-next-line @next/next/no-img-element
+      <img ref={checkImage} src={src} alt={alt} loading="lazy" decoding="async" onError={() => setFailed(true)} />
+    )}
+    {caption ? <figcaption>{caption}</figcaption> : null}
+  </figure>;
 }
 
 function EquationBlock({ expression, inline = false }: { expression: string; inline?: boolean }) {
@@ -729,13 +784,13 @@ function Block({ block, onOpenChild, databaseContext, breadcrumb }: { block: Con
     case "toggle": return <details className={`${className} notion-toggle`} open><summary><Rich value={block.richText} onOpenChild={onOpenChild} /></summary><div>{children}</div></details>;
     case "code": return <figure className={`${className} notion-code`}><pre><code data-language={block.language}><Rich value={block.richText} onOpenChild={onOpenChild} /></code></pre>{block.caption ? <figcaption>{block.caption}</figcaption> : null}</figure>;
     case "divider": return <hr />;
-    case "image": return block.url ? <NotionImage src={block.url} alt={block.caption || "文章图片"} caption={block.caption} /> : null;
+    case "image": return block.url ? <NotionImage key={block.url} src={block.url} alt={block.caption || "文章图片"} caption={block.caption} /> : null;
     case "bookmark": return <BookmarkCard block={block} className={className} />;
-    case "embed": return block.url ? <figure className={`${className} notion-embed`}><iframe src={block.url} title={block.caption || "Notion 嵌入内容"} loading="lazy" allowFullScreen sandbox="allow-forms allow-popups allow-same-origin allow-scripts" />{block.caption ? <figcaption>{block.caption}</figcaption> : null}</figure> : null;
+    case "embed": return block.url ? <NotionEmbed url={block.url} caption={block.caption} className={className} /> : null;
     case "video": return <NotionVideo block={block} className={className} />;
     case "audio": return block.url ? <figure className={`${className} notion-media notion-audio`}><audio src={block.url} controls preload="metadata">浏览器无法播放这段音频。</audio>{block.caption ? <figcaption>{block.caption}</figcaption> : null}</figure> : null;
     case "pdf": return block.url ? <figure className={`${className} notion-pdf`}><iframe src={block.url} title={block.caption || "PDF 文档"} loading="lazy" /><a href={block.url} target="_blank" rel="noreferrer">在新窗口打开 PDF<ArrowSquareOut aria-hidden size={15} /></a>{block.caption ? <figcaption>{block.caption}</figcaption> : null}</figure> : null;
-    case "file": return block.url ? <a className="bookmark" href={block.url} target="_blank" rel="noreferrer"><span><strong>{block.caption || "下载附件"}</strong><small>{bookmarkSource(block.url)}</small></span><ArrowSquareOut aria-hidden size={16} /></a> : null;
+    case "file": return block.url ? <ResourceLink url={block.url} caption={block.caption} /> : null;
     case "child_page": {
       if (!block.pageId) return null;
       const path = [...(databaseContext?.trail || []), block.pageId];

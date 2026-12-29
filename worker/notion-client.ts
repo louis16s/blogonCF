@@ -6,7 +6,13 @@ const NOTION_VERSION = "2026-03-11";
 const NOTION_REQUEST_TIMEOUT_MS = 8_000;
 const NOTION_MAX_ATTEMPTS = 2;
 const NOTION_MAX_RETRY_DELAY_MS = 3_000;
-const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504, 529]);
+
+export class NotionBackoffError extends Error {
+  constructor(status: number, readonly retryAfter: number) {
+    super(`Notion ${status}: retry after ${retryAfter}s`);
+  }
+}
 
 export type NotionEnvironment = { NOTION_TOKEN?: string };
 
@@ -48,9 +54,13 @@ export async function notionFetch(env: NotionEnvironment, path: string, init: Re
       }
 
       const payload = await response.json().catch(() => ({}));
-      failure = new Error(`Notion ${response.status}: ${safeNotionMessage(payload)}`);
       retryable = RETRYABLE_STATUS.has(response.status);
-      delay = retryDelay(response.headers.get("retry-after")) ?? delay;
+      const backoff = response.status === 429 || response.status === 529;
+      delay = retryDelay(response.headers.get("retry-after"))
+        ?? (backoff ? retryDelay(String(payload?.additional_data?.retry_after ?? "")) ?? 1000 : delay);
+      failure = backoff
+        ? new NotionBackoffError(response.status, Math.max(1, Math.ceil(delay / 1000)))
+        : new Error(`Notion ${response.status}: ${safeNotionMessage(payload)}`);
     } catch (reason) {
       failure = reason instanceof DOMException && reason.name === "TimeoutError"
         ? new Error("Notion request timed out")
@@ -97,7 +107,7 @@ function safeNotionMessage(payload: unknown): string {
   return typeof message === "string" ? message.replace(/[\r\n\u0000-\u001f\u007f]+/g, " ").slice(0, 240) : "request failed";
 }
 
-function retryDelay(value: string | null): number | undefined {
+export function retryDelay(value: string | null): number | undefined {
   if (!value) return undefined;
   const seconds = Number(value);
   if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
@@ -105,7 +115,7 @@ function retryDelay(value: string | null): number | undefined {
   return Number.isFinite(date) ? Math.max(0, date - Date.now()) : undefined;
 }
 
-async function waitBeforeRetry(delay: number, signal?: AbortSignal | null): Promise<void> {
+export async function waitBeforeRetry(delay: number, signal?: AbortSignal | null): Promise<void> {
   signal?.throwIfAborted();
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {

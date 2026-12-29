@@ -37,6 +37,7 @@ export function NotionContentPage({ slug, payload, contentKind }: NotionContentP
               initialNextCursor={locked ? undefined : payload.nextCursor}
               initialLocked={locked}
               initialError={payload.error || ""}
+              initialRetryAfter={payload.retryAfter}
               initialTruncated={Boolean(payload.truncated)}
               siteConfig={payload.config}
             />
