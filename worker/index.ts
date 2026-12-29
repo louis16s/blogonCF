@@ -1186,7 +1186,7 @@ async function notionChildPage(env: Env, request: Request): Promise<Response> {
 
     const childPage = await resolveChildPage(env, parent, trail, pageId, accessSignature);
     if (!childPage) return error(404, "没有找到这个子页面，或它已从当前文章移除");
-    return childPageResponse(env, childPage, parent, cursor, urlBoolean(new URL(request.url), "headings"), expectedPassword ? slug : "");
+    return await childPageResponse(env, childPage, parent, cursor, urlBoolean(new URL(request.url), "headings"), expectedPassword ? slug : "");
   } catch (reason) { return notionError(reason); }
 }
 
@@ -1208,7 +1208,7 @@ async function notionSitePageChild(env: Env, request: Request): Promise<Response
     if (protectedPage && !await hasPageUnlockSession(env, request, parent)) return error(403, "请先解锁父页面");
     const childPage = await resolveChildPage(env, parent, trail, pageId, accessSignature);
     if (!childPage) return error(404, "没有找到这个子页面，或它已从当前页面移除");
-    return childPageResponse(env, childPage, parent, cursor, urlBoolean(new URL(request.url), "headings"), protectedPage ? slug : "");
+    return await childPageResponse(env, childPage, parent, cursor, urlBoolean(new URL(request.url), "headings"), protectedPage ? slug : "");
   } catch (reason) { return notionError(reason); }
 }
 

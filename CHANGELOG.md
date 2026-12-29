@@ -2,6 +2,10 @@
 
 All notable changes to blogonCF are documented here. Versions follow Semantic Versioning.
 
+## [1.2.13] - 2026-12-30
+
+- Preserve the upstream cooldown when reading a child page's body or outline fails after its parent has been checked. The reader can now resume without resubmitting a password.
+
 ## [1.2.12] - 2026-12-30
 
 - Keep attachment names and long inline code inside the article column. Hide signed URLs from attachment labels.

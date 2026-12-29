@@ -111,6 +111,30 @@ test("Page unlock works across ID aliases, and changing its password revokes the
   assert.equal((await fetch("/api/content/page-child", { slug: "fixture", pageId: child }, cookie)).status, 403);
 }));
 
+test("both child routes preserve Notion cooldowns during body and outline reads", async () => fixture(async ({ fetch }) => {
+  const upstream = globalThis.fetch;
+  let throttled = true;
+  globalThis.fetch = async (url, init) => {
+    if (throttled && String(url).includes(`/blocks/${child}/children`)) {
+      return Response.json({}, { status: 429, headers: { "Retry-After": "9" } });
+    }
+    return upstream(url, init);
+  };
+  const body = { slug: "fixture", pageId: child };
+  for (const route of ["/api/content/child", "/api/content/page-child"]) {
+    for (const suffix of ["", "?headings=1"]) {
+      const response = await fetch(route + suffix, body);
+      assert.equal(response.status, 503);
+      assert.equal(response.headers.get("retry-after"), "9");
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.equal((await response.json()).child, undefined);
+    }
+  }
+  throttled = false;
+  assert.equal((await fetch("/api/content/child", body)).status, 200);
+  assert.equal((await fetch("/api/content/page-child", body)).status, 200);
+}, ""));
+
 test("child databases expose and consume continuation cursors", async () => fixture(async ({ fetch, databaseQueries }) => {
   const first = await (await fetch("/api/content/database", { slug: "fixture", databaseId: database, contentKind: "page" })).json();
   assert.equal(first.database.rows.length, 100);

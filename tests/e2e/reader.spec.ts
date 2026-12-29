@@ -102,6 +102,30 @@ test("short children open once and history reuses already mounted ancestors", as
   await expect(page.locator(".site-intro")).toHaveCount(0);
 });
 
+test("the reader resumes a throttled child and outline without a second click", async ({ page }) => {
+  await installArticle(page);
+  const reads = { body: 0, headings: 0 };
+  await page.route("**/api/content/child*", async route => {
+    const key = route.request().url().includes("headings=1") ? "headings" : "body";
+    if (++reads[key] === 1) {
+      await route.fulfill({ status: 503, headers: { "retry-after": "1" }, json: { error: "请稍后重试" } });
+      return;
+    }
+    const child = key === "body"
+      ? { id: short, title: "短篇", blocks: [block("a")], headings: [], headingsPending: true }
+      : { id: short, headings: [heading("a")] };
+    await route.fulfill({ json: { child } });
+  });
+  await page.goto("/blog/reader");
+  await page.getByRole("link", { name: "短篇" }).click();
+  await expect(page.locator(".child-document #a")).toBeVisible();
+  await expect(page.locator('.sidebar-toc a[href="#a"], .mobile-toc-list a[href="#a"]').first()).toBeAttached();
+  expect(reads).toEqual({ body: 2, headings: 2 });
+  await page.getByRole("button", { name: "返回 目录示例" }).click();
+  await expect(page.locator(".article-head h1")).toBeVisible();
+  await expect(page.locator(".child-page-error")).toHaveCount(0);
+});
+
 test("returning to the parent aborts an in-flight child continuation", async ({ page }) => {
   await installArticle(page);
   let release!: () => void;
