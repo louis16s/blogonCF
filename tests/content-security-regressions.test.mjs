@@ -93,7 +93,9 @@ test("password Page gates its body, headings, children, database, RSS and SSR", 
   assert.equal((await fetch("/api/content/rss-feeds?slug=fixture")).status, 403);
   const html = await fetch("/page/fixture");
   assert.equal(html.headers.get("cache-control"), "private, no-store");
-  assert.doesNotMatch(await html.text(), /PRIVATE-FIXTURE-MARKER/);
+  const markup = await html.text();
+  assert.doesNotMatch(markup, /PRIVATE-FIXTURE-MARKER/);
+  assert.match(markup, /<form class="password-card"/, "a locked Page must offer the same unlock form as a Post");
 }));
 
 test("Page unlock works across ID aliases, and changing its password revokes the cookie", async () => fixture(async ({ fetch, page }) => {

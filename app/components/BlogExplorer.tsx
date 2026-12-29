@@ -19,18 +19,21 @@ import { normalizeSearchText } from "../../shared/wordCloud.js";
 import { siteThemeVariables } from "../../shared/site-config";
 
 const ALL = "全部";
-const ARTICLE_TRANSITION_MS = 840;
+const ARTICLE_TRANSITION_MS = 500;
+const postDate = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric", month: "2-digit", day: "2-digit", timeZone: "UTC",
+});
 
 const WordCloudDialog = dynamic(() => import("./WordCloudDialog").then((module) => module.WordCloudDialog), {
   loading: () => null,
   ssr: false,
 });
-export function BlogExplorer({ initialPosts = [], initialLinks = [], initialNotice, initialConfig = DEFAULT_SITE_CONFIG, initialNotionConfigured = true }: { initialPosts?: Post[]; initialLinks?: SiteLink[]; initialNotice?: SiteNotice; initialConfig?: SiteConfig; initialNotionConfigured?: boolean }) {
-  const [posts, setPosts] = useState<Post[]>(initialPosts);
+export function BlogExplorer({ initialPosts, initialLinks = [], initialNotice, initialConfig = DEFAULT_SITE_CONFIG, initialNotionConfigured = true }: { initialPosts?: Post[]; initialLinks?: SiteLink[]; initialNotice?: SiteNotice; initialConfig?: SiteConfig; initialNotionConfigured?: boolean }) {
+  const [posts, setPosts] = useState<Post[]>(initialPosts ?? []);
   const [siteLinks, setSiteLinks] = useState<SiteLink[]>(initialLinks);
   const [notice, setNotice] = useState<SiteNotice | undefined>(initialNotice);
   const [siteConfig, setSiteConfig] = useState<SiteConfig>(() => ({ ...DEFAULT_SITE_CONFIG, ...initialConfig }));
-  const [syncState, setSyncState] = useState<"loading" | "live" | "unavailable">(initialPosts.length ? "live" : initialNotionConfigured ? "loading" : "unavailable");
+  const [syncState, setSyncState] = useState<"loading" | "live" | "unavailable">(!initialNotionConfigured ? "unavailable" : initialPosts ? "live" : "loading");
   const [category, setCategory] = useState(ALL);
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
@@ -51,7 +54,9 @@ export function BlogExplorer({ initialPosts = [], initialLinks = [], initialNoti
     document.body.classList.remove("article-transition-playing");
   }, []);
 
-  const resetArticleTransition = useCallback(() => {
+  const resetArticleTransition = useCallback((event?: PageTransitionEvent) => {
+    // Initial pageshow may arrive after an early click while images are loading.
+    if (event?.persisted === false) return;
     // A page restored from the browser's back-forward cache keeps React state
     // and refs exactly as they were before navigation. Invalidate the pending
     // attempt as well as the visible layer so a suspended timer cannot send the
@@ -72,7 +77,8 @@ export function BlogExplorer({ initialPosts = [], initialLinks = [], initialNoti
   }, [clearArticleTransitionResources, resetArticleTransition]);
 
   const openArticle = useCallback((post: Post, bounds: DOMRect) => {
-    if (articleOpeningRef.current || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
+    if (articleOpeningRef.current) return true;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
     articleOpeningRef.current = true;
     const navigationAttempt = ++articleNavigationAttemptRef.current;
     const href = `/blog/${encodeURIComponent(post.slug)}`;
@@ -84,38 +90,36 @@ export function BlogExplorer({ initialPosts = [], initialLinks = [], initialNoti
       iconImage: post.iconImage,
       title: post.title,
     });
-    const wait = (delay: number) => new Promise<void>((resolve) => {
-      transitionTimersRef.current.push(window.setTimeout(resolve, delay));
-    });
-    void wait(ARTICLE_TRANSITION_MS).then(() => {
+    transitionTimersRef.current.push(window.setTimeout(() => {
       if (articleNavigationAttemptRef.current !== navigationAttempt) return;
+      // Recover if the user cancels the navigation in the browser.
+      transitionTimersRef.current.push(window.setTimeout(resetArticleTransition, 12_000));
       // Document navigation keeps Safari history restoration and the existing entrance animation consistent.
       // eslint-disable-next-line @next/next/no-location-assign-relative-destination
       window.location.assign(href);
-    });
+    }, ARTICLE_TRANSITION_MS));
     return true;
-  }, []);
+  }, [resetArticleTransition]);
 
   useEffect(() => {
     if (!siteConfig.wordCloudEnabled) return;
+    const base = window.location.pathname + window.location.search;
     const syncFromHash = () => setWordCloudOpen(window.location.hash === "#word-cloud");
-    const openFromMenu = (event: MouseEvent) => {
-      const target = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href="/#word-cloud"]') : null;
-      if (!target) return;
+    const onTraverse = (event: Event) => {
+      // A fragment-only change must not trigger a route fetch or reset search.
+      if (window.location.pathname + window.location.search !== base) return;
+      if (!wordCloudOpen && window.location.hash !== "#word-cloud") return;
       event.preventDefault();
-      window.history.pushState(null, "", "/#word-cloud");
-      setWordCloudOpen(true);
+      syncFromHash();
     };
     syncFromHash();
     window.addEventListener("hashchange", syncFromHash);
-    window.addEventListener("popstate", syncFromHash);
-    document.addEventListener("click", openFromMenu);
+    window.addEventListener("blog:traverse", onTraverse);
     return () => {
       window.removeEventListener("hashchange", syncFromHash);
-      window.removeEventListener("popstate", syncFromHash);
-      document.removeEventListener("click", openFromMenu);
+      window.removeEventListener("blog:traverse", onTraverse);
     };
-  }, [siteConfig.wordCloudEnabled]);
+  }, [siteConfig.wordCloudEnabled, wordCloudOpen]);
 
   const retrySync = () => {
     setSyncState("loading");
@@ -123,7 +127,7 @@ export function BlogExplorer({ initialPosts = [], initialLinks = [], initialNoti
   };
 
   const closeWordCloud = useCallback(() => {
-    if (window.location.hash === "#word-cloud") window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    if (window.location.hash === "#word-cloud") window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}`);
     setWordCloudOpen(false);
   }, []);
 
@@ -171,7 +175,7 @@ export function BlogExplorer({ initialPosts = [], initialLinks = [], initialNoti
     // The server-rendered bootstrap and the scheduled Worker sync are the source
     // of truth. Avoid making every open tab poll Notion; retrySync remains the
     // explicit recovery path for a failed initial request.
-    if (initialPosts.length > 0 || !initialNotionConfigured) return;
+    if (!initialNotionConfigured || (initialPosts !== undefined && !refreshKey)) return;
     const controller = new AbortController();
     fetch("/api/content/posts", { signal: controller.signal })
       .then(async (response) => {
@@ -186,13 +190,13 @@ export function BlogExplorer({ initialPosts = [], initialLinks = [], initialNoti
       })
       .catch(() => { if (!controller.signal.aborted) setSyncState("unavailable"); });
     return () => controller.abort();
-  }, [initialNotionConfigured, initialPosts.length, refreshKey]);
+  }, [initialNotionConfigured, initialPosts, refreshKey]);
 
+  const normalizedQuery = normalizeSearchText(deferredQuery);
+  const canSearchBody = Boolean(siteConfig.searchEnabled && posts.length && normalizedQuery);
   useEffect(() => {
-    const needle = normalizeSearchText(deferredQuery);
-    if (needle.length < 2) {
-      return;
-    }
+    if (!canSearchBody) return;
+    const needle = normalizedQuery;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       fetch(`/api/content/search?q=${encodeURIComponent(needle)}`, { signal: controller.signal, cache: "default" })
@@ -201,11 +205,9 @@ export function BlogExplorer({ initialPosts = [], initialLinks = [], initialNoti
         .catch(() => { if (!controller.signal.aborted) setContentSearch({ query: needle, ids: [], error: "正文搜索暂时不可用，请重试。" }); });
     }, 350);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [deferredQuery, searchRetry]);
+  }, [canSearchBody, normalizedQuery, searchRetry]);
 
-  const normalizedValue = normalizeSearchText(deferredQuery);
-  const normalizedQuery = normalizedValue.length >= 2 ? normalizedValue : "";
-  const searching = Boolean(normalizedQuery && contentSearch.query !== normalizedQuery);
+  const searching = canSearchBody && contentSearch.query !== normalizedQuery;
   const searchError = normalizedQuery && contentSearch.query === normalizedQuery ? contentSearch.error : undefined;
 
   const categories = useMemo(() => {
@@ -226,7 +228,9 @@ export function BlogExplorer({ initialPosts = [], initialLinks = [], initialNoti
     const map = new Map<string, Post[]>();
     visible.forEach((post) => {
       const key = post.category || "未分类";
-      map.set(key, [...(map.get(key) || []), post]);
+      const group = map.get(key);
+      if (group) group.push(post);
+      else map.set(key, [post]);
     });
     return Array.from(map.entries()).sort(([a], [b]) => categories.indexOf(a) - categories.indexOf(b));
   }, [visible, categories, siteConfig.categoriesEnabled]);
@@ -247,7 +251,7 @@ export function BlogExplorer({ initialPosts = [], initialLinks = [], initialNoti
         activeCategory={category}
         onCategoryChange={selectCategory}
       />
-      {siteConfig.wordCloudEnabled ? <WordCloudDialog open={wordCloudOpen} posts={posts} onClose={closeWordCloud} /> : null}
+      {siteConfig.wordCloudEnabled && wordCloudOpen ? <WordCloudDialog open={wordCloudOpen} posts={posts} onClose={closeWordCloud} /> : null}
 
       <main className="blog-main">
         <header className="blog-toolbar">
@@ -261,6 +265,7 @@ export function BlogExplorer({ initialPosts = [], initialLinks = [], initialNoti
               <span className="sr-only">搜索文章</span>
               <input
                 value={query}
+                maxLength={100}
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder="搜索标题、正文…"
                 aria-busy={searching}
@@ -289,7 +294,7 @@ export function BlogExplorer({ initialPosts = [], initialLinks = [], initialNoti
           {!visible.length && !searching && !searchError && (
             <div className="empty">
               <FileText aria-hidden size={30} />
-              <p>{!initialNotionConfigured ? "请先配置 Notion 内容源。" : syncState === "loading" ? "正在从 Notion 读取文章…" : syncState === "unavailable" ? "内容源暂时不可用。" : "没有找到匹配的文章。"}</p>
+              <p>{!initialNotionConfigured ? "请先配置 Notion 内容源。" : syncState === "loading" ? "正在从 Notion 读取文章…" : syncState === "unavailable" ? "内容源暂时不可用。" : !posts.length ? "暂时没有公开文章。" : "没有找到匹配的文章。"}</p>
               {initialNotionConfigured && syncState === "unavailable" && <button type="button" onClick={retrySync}>重新连接</button>}
             </div>
           )}
@@ -330,7 +335,7 @@ function PostCard({ post, index, onOpen }: { post: Post; index: number; onOpen: 
 function formatDate(value: string) {
   const date = new Date(`${value}T00:00:00Z`);
   if (Number.isNaN(date.getTime())) return "日期待定";
-  return new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "UTC" }).format(date).replaceAll("/", "-");
+  return postDate.format(date).replaceAll("/", "-");
 }
 
 function slugify(value: string) {

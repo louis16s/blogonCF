@@ -3,10 +3,11 @@
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { cameraSound } from "./cameraSound";
 import { Rangefinder } from "./Rangefinder";
-import { completeIntro, INTRO_DURATION_MS } from "./introState";
+import { CAMERA_SIZES, CAMERA_SOURCES, completeIntro, INTRO_DURATION_MS, INTRO_READY_LIMIT_MS } from "./introState";
 
-export function IntroSequence({ enabled = true, soundEnabled = false, title = "louis16s", subtitle = "正在对焦生活" }: { enabled?: boolean; soundEnabled?: boolean; title?: string; subtitle?: string }) {
+export function IntroSequence({ soundEnabled = false, title = "louis16s", subtitle = "正在对焦生活" }: { soundEnabled?: boolean; title?: string; subtitle?: string }) {
   const [visible, setVisible] = useState(true);
+  const [texture, setTexture] = useState("");
 
   const audio = useRef<AudioContext | null>(null);
   const [audible, setAudible] = useState(false);
@@ -28,52 +29,65 @@ export function IntroSequence({ enabled = true, soundEnabled = false, title = "l
     setVisible(false);
   }, [stopAudio]);
 
-  // A layout effect prevents the homepage from flashing before the intro when
-  // this component mounts after an in-app navigation from another route.
+  // Only mount the SVG after its single shared texture has decoded. CSS and
+  // SVG animation clocks now start together even on a cold, slow connection.
   useLayoutEffect(() => {
-    if (!enabled) {
+    if (!visible) return;
+    const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    if (motion?.matches || document.documentElement.dataset.intro === "complete") {
       const frame = window.requestAnimationFrame(finish);
       return () => window.cancelAnimationFrame(frame);
     }
-    if (document.documentElement.dataset.intro !== "playing") {
-      let reducedMotion = false;
-      try {
-        reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      } catch {}
-      if (reducedMotion) {
-        const frame = window.requestAnimationFrame(finish);
-        return () => window.cancelAnimationFrame(frame);
-      }
-      document.documentElement.dataset.intro = "playing";
-    }
-
+    let active = true;
+    const content = document.querySelector<HTMLElement>(".blog-frame");
+    if (content) content.inert = true;
+    document.documentElement.dataset.intro = "playing";
     document.body.classList.add("intro-playing");
-    const timer = window.setTimeout(finish, INTRO_DURATION_MS);
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") finish(); };
+    document.addEventListener("keydown", escape);
+    motion?.addEventListener?.("change", finish);
+    const image = new Image();
+    image.sizes = CAMERA_SIZES;
+    image.srcset = CAMERA_SOURCES;
+    image.src = "/s3-chrome.webp";
+    let timer = window.setTimeout(finish, INTRO_READY_LIMIT_MS);
+    void image.decode().then(() => {
+      if (!active) return;
+      window.clearTimeout(timer);
+      setTexture(new URL(image.currentSrc || image.src).pathname);
+      // animationend is authoritative. This guard covers disabled animations.
+      timer = window.setTimeout(finish, INTRO_DURATION_MS + 150);
+    }).catch(() => { if (active) finish(); });
     return () => {
+      active = false;
+      if (content) content.inert = false;
+      document.removeEventListener("keydown", escape);
+      motion?.removeEventListener?.("change", finish);
       stopAudio();
       window.clearTimeout(timer);
       document.body.classList.remove("intro-playing");
     };
-  }, [enabled, finish, stopAudio]);
+  }, [visible, finish, stopAudio]);
 
-  if (!enabled || !visible) return null;
+  if (!visible) return null;
 
   return (
     <div
       className="site-intro"
+      data-ready={texture ? "" : undefined}
       style={{ "--intro-time": `${INTRO_DURATION_MS}ms` } as CSSProperties}
       aria-label="网站开场动画"
       onAnimationEnd={(event) => { if (event.target === event.currentTarget) finish(); }}
     >
-      {soundEnabled && <button type="button" className="intro-skip intro-sound" aria-pressed={audible}
+      {soundEnabled && texture && <button type="button" className="intro-skip intro-sound" aria-pressed={audible}
         onClick={(event) => toggleSound(event.currentTarget.parentElement!)}>{audible ? "关闭音效" : "开启音效"}</button>}
-      <button className="intro-skip" type="button" onClick={finish}>跳过</button>
+      <button className="intro-skip" data-skip-intro type="button" onClick={finish}>跳过</button>
       <div className="intro-stage" aria-hidden="true">
-        <Rangefinder />
+        {texture && <Rangefinder texture={texture} />}
         <div className="intro-caption"><strong>{title}</strong><span>{subtitle}</span></div>
-        <span className="intro-progress" />
+        {texture && <span className="intro-progress" />}
       </div>
-      <span className="s3-curtain" aria-hidden="true" />
+      {texture && <span className="s3-curtain" aria-hidden="true" />}
     </div>
   );
 }

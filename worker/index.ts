@@ -160,26 +160,10 @@ const worker = {
         },
       }, allowedWidths);
     }
-    if (request.method === "GET" && url.pathname.startsWith("/blog/")) {
-      const slug = renderRouteSlug(url.pathname.slice("/blog/".length));
-      const payload = await articlePayloadForRender(env, slug, request, ctx);
-      const key = storeArticlePayload(payload);
-      const headers = new Headers(request.headers);
-      headers.set("x-blog-article-context", key);
-      setSiteOriginHeader(headers, env, url);
-      setSiteConfigHeader(headers, payload.config);
-      try {
-        const rendered = await handler.fetch(new Request(request, { headers }), env, ctx);
-        const status = payload.status && payload.status >= 400 && rendered.status < 400 ? payload.status : rendered.status;
-        const responseHeaders = new Headers(rendered.headers);
-        responseHeaders.set("cache-control", payload.post?.locked ? "private, no-store" : "no-store");
-        return secureDocumentResponse(new Response(rendered.body, { status, headers: responseHeaders }), url);
-      }
-      finally { clearArticlePayload(key); }
-    }
-    if (request.method === "GET" && (url.pathname === "/about" || url.pathname.startsWith("/page/"))) {
-      const slug = url.pathname === "/about" ? "about" : renderRouteSlug(url.pathname.slice("/page/".length));
-      const payload = await sitePagePayloadForRender(env, slug, request, ctx);
+    const isPost = url.pathname.startsWith("/blog/");
+    if (request.method === "GET" && (isPost || url.pathname === "/about" || url.pathname.startsWith("/page/"))) {
+      const slug = url.pathname === "/about" ? "about" : renderRouteSlug(url.pathname.slice(isPost ? "/blog/".length : "/page/".length));
+      const payload = await articlePayloadForRender(env, slug, request, ctx, isPost ? "post" : "page");
       const key = storeArticlePayload(payload);
       const headers = new Headers(request.headers);
       headers.set("x-blog-article-context", key);
@@ -539,22 +523,29 @@ async function notionMedia(request: Request, env: Env): Promise<Response> {
   }
 }
 
-async function articlePayloadForRender(env: Env, slug: string, request: Request, ctx: ExecutionContext): Promise<ArticlePayload> {
-  const [response, config] = await Promise.all([
-    cachedPublicContent(request, env, ctx, "post", slug, (page) => notionPost(env, slug, new Request(request.url, { headers: request.headers }), "post", page)),
-    queryPublicSiteConfig(env).catch(() => createDefaultSiteConfig()),
-  ]);
-  const payload = await response.json().catch(() => ({ error: "文章暂时无法读取" })) as ArticlePayload;
-  return { ...payload, config, status: response.status };
+// The article only needs the navigation and count. Reuse a fresh bootstrap
+// without adding any Notion queries to the document's critical path.
+async function cachedSidebar(env: Env, request: Request): Promise<Pick<ArticlePayload, "links" | "postCount">> {
+  if (!env.NOTION_TOKEN) return {};
+  const entry = siteBootstrapCache.get(siteBootstrapCacheKey(env));
+  let bootstrap = entry && entry.freshUntil > Date.now() ? entry.payload : undefined;
+  if (!bootstrap) {
+    const cache = defaultWorkerCache();
+    const response = await cache?.match(await siteBootstrapEdgeKey(env, request));
+    if (response?.ok) bootstrap = await response.json() as HomePayload;
+  }
+  if (!Array.isArray(bootstrap?.links) || !Array.isArray(bootstrap.posts)) return {};
+  return { links: bootstrap.links, postCount: bootstrap.posts.length };
 }
 
-async function sitePagePayloadForRender(env: Env, slug: string, request: Request, ctx: ExecutionContext): Promise<ArticlePayload> {
-  const [response, config] = await Promise.all([
-    cachedPublicContent(request, env, ctx, "page", slug, (page) => notionPost(env, slug, new Request(request.url, { headers: request.headers }), "page", page)),
+async function articlePayloadForRender(env: Env, slug: string, request: Request, ctx: ExecutionContext, kind: "post" | "page"): Promise<ArticlePayload> {
+  const [response, config, sidebar] = await Promise.all([
+    cachedPublicContent(request, env, ctx, kind, slug, (page) => notionPost(env, slug, request, kind, page)),
     queryPublicSiteConfig(env).catch(() => createDefaultSiteConfig()),
+    cachedSidebar(env, request).catch(() => ({})),
   ]);
-  const payload = await response.json().catch(() => ({ error: "页面暂时无法读取" })) as ArticlePayload;
-  return { ...payload, config, status: response.status };
+  const payload = await response.json().catch(() => ({ error: kind === "page" ? "页面暂时无法读取" : "文章暂时无法读取" })) as ArticlePayload;
+  return { ...payload, ...sidebar, config, status: response.status };
 }
 
 function siteBootstrapCacheKey(env: Env): string {
@@ -1106,39 +1097,26 @@ async function notionPost(env: Env, slug: string, request: Request, kind: "post"
       const index = await advanceHeadingIndex(env, page.id, page.last_edited_time || "");
       return Response.json({ headings: index.headings }, { status: index.complete ? 200 : 202, headers: { ...jsonHeaders, "cache-control": "no-store", ...(index.complete ? {} : { "retry-after": "1" }) } });
     }
-    if (expectedPassword) {
-      const sessionUnlocked = await hasPageUnlockSession(env, request, page);
-      let supplied = "";
-      if (!sessionUnlocked && request.method === "POST") {
-        supplied = suppliedPassword;
+    const needsUnlock = Boolean(expectedPassword) && !await hasPageUnlockSession(env, request, page);
+    if (needsUnlock && suppliedPassword !== expectedPassword) {
+      if (suppliedPassword && env.DB) {
+        const failure = await recordPasswordFailure(env.DB, attemptKey);
+        if (!failure.allowed) return Response.json({ error: "尝试次数过多，请稍后再试" }, { status: 429, headers: { ...jsonHeaders, "cache-control": "no-store", "retry-after": String(failure.retryAfter) } });
       }
-      if (!sessionUnlocked && supplied !== expectedPassword) {
-        if (supplied && env.DB) {
-          const failure = await recordPasswordFailure(env.DB, attemptKey);
-          if (!failure.allowed) return Response.json({ error: "尝试次数过多，请稍后再试" }, { status: 429, headers: { ...jsonHeaders, "cache-control": "no-store", "retry-after": String(failure.retryAfter) } });
-        }
-        return Response.json({ post: { ...post, locked: true }, locked: true, error: supplied ? "密码不正确" : undefined }, { status: supplied ? 401 : 200, headers: { ...jsonHeaders, "cache-control": "no-store" } });
-      }
-      if (env.DB) await clearPasswordAttempts(env.DB, attemptKey);
-      const blockState = newBlockReadState();
-      const { chunk, headings, headingsPending } = await readArticleChunk(env, page.id, blockState, cursor, page.last_edited_time || "");
-      await Promise.all([
-        attachPreviewSignatures(chunk.blocks, env.NOTION_TOKEN),
-        attachChildAccessSignatures(chunk.blocks, env, page.id),
-        attachMediaAccessSignatures(chunk.blocks, env.NOTION_TOKEN, page, page, slug),
-      ]);
-      const headers = new Headers({ ...jsonHeaders, "cache-control": "no-store" });
-      if (!sessionUnlocked) headers.append("set-cookie", await createUnlockCookie(env.NOTION_TOKEN, normalizeNotionId(page.id) || page.id, request.url, expectedPassword));
-      return Response.json({ post: { ...post, locked: true }, locked: false, blocks: chunk.blocks, headings, headingsPending, nextCursor: chunk.nextCursor, truncated: blockState.truncated }, { headers });
+      return Response.json({ post: { ...post, locked: true }, locked: true, error: suppliedPassword ? "密码不正确" : undefined }, { status: suppliedPassword ? 401 : 200, headers: { ...jsonHeaders, "cache-control": "no-store" } });
     }
+    // An already-unlocked continuation should never write the password counter.
+    if (needsUnlock && env.DB) await clearPasswordAttempts(env.DB, attemptKey);
     const blockState = newBlockReadState();
     const { chunk, headings, headingsPending } = await readArticleChunk(env, page.id, blockState, cursor, page.last_edited_time || "");
     await Promise.all([
       attachPreviewSignatures(chunk.blocks, env.NOTION_TOKEN),
       attachChildAccessSignatures(chunk.blocks, env, page.id),
-      attachMediaAccessSignatures(chunk.blocks, env.NOTION_TOKEN, page, page),
+      attachMediaAccessSignatures(chunk.blocks, env.NOTION_TOKEN, page, page, expectedPassword ? slug : ""),
     ]);
-    return Response.json({ post: { ...post, locked: Boolean(expectedPassword) }, locked: false, blocks: chunk.blocks, headings, headingsPending, nextCursor: chunk.nextCursor, truncated: blockState.truncated }, { headers: { ...jsonHeaders, "cache-control": "no-store" } });
+    const headers = new Headers({ ...jsonHeaders, "cache-control": "no-store" });
+    if (needsUnlock) headers.append("set-cookie", await createUnlockCookie(env.NOTION_TOKEN, normalizeNotionId(page.id) || page.id, request.url, expectedPassword));
+    return Response.json({ post: { ...post, locked: Boolean(expectedPassword) }, locked: false, blocks: chunk.blocks, headings, headingsPending, nextCursor: chunk.nextCursor, truncated: blockState.truncated }, { headers });
   } catch (reason) { return notionError(reason); }
 }
 
@@ -1214,10 +1192,7 @@ async function childPageResponse(env: Env, childPage: any, rootPage: any, cursor
     return Response.json({ child: { id: childPage.id, headings: index.headings } }, { headers: { ...jsonHeaders, "cache-control": "no-store" } });
   }
   const blockState = newBlockReadState();
-  const chunk = await getBlockChildrenChunk(env, childPage.id, blockState, 0, cursor);
-  // Never expose a partial TOC derived from a body chunk. The dedicated
-  // headings request below traverses the full Notion page independently.
-  const headings = cursor ? undefined : [];
+  const { chunk, headings, headingsPending } = await readArticleChunk(env, childPage.id, blockState, cursor, childPage.last_edited_time || "");
   await Promise.all([
     attachPreviewSignatures(chunk.blocks, env.NOTION_TOKEN),
     attachChildAccessSignatures(chunk.blocks, env, rootPage.id),
@@ -1231,6 +1206,7 @@ async function childPageResponse(env: Env, childPage: any, rootPage: any, cursor
     accessSignature,
     blocks: chunk.blocks,
     headings,
+    headingsPending,
     nextCursor: chunk.nextCursor,
     truncated: blockState.truncated,
   } }, { headers: { ...jsonHeaders, "cache-control": "no-store" } });
@@ -1688,7 +1664,7 @@ type BlockReadState = { remaining: number; truncated: boolean };
 
 function newBlockReadState(): BlockReadState { return { remaining: MAX_BLOCKS, truncated: false }; }
 
-async function getBlockChildrenChunk(env: Env, id: string, budget: BlockReadState, depth: number, startCursor = "") {
+async function getBlockChildrenChunk(env: Env, id: string, budget: BlockReadState, depth: number, startCursor = "", limit = CONTENT_CHUNK_BLOCKS) {
   if (depth > MAX_BLOCK_DEPTH || budget.remaining <= 0) {
     budget.truncated = true;
     return { blocks: [] as any[], nextCursor: undefined as string | undefined };
@@ -1714,35 +1690,16 @@ async function getBlockChildrenChunk(env: Env, id: string, budget: BlockReadStat
       : undefined;
     if (nextCursor && seenCursors.has(nextCursor)) throw new Error("Repeated Notion block pagination cursor");
     if (payload.has_more && !nextCursor) budget.truncated = true;
-    if (!nextCursor || blocks.length >= CONTENT_CHUNK_BLOCKS) return { blocks, nextCursor };
+    if (!nextCursor || blocks.length >= limit) return { blocks, nextCursor };
     cursor = nextCursor;
   } while (cursor);
   return { blocks, nextCursor: undefined as string | undefined };
 }
 
 async function getBlockChildren(env: Env, id: string, budget: BlockReadState, depth: number): Promise<any[]> {
-  if (depth > MAX_BLOCK_DEPTH || budget.remaining <= 0) { budget.truncated = true; return []; }
-  const output: any[] = [];
-  let cursor: string | undefined;
-  const seenCursors = new Set<string>();
-  do {
-    if (cursor) seenCursors.add(cursor);
-    const query = new URLSearchParams({ page_size: "100" });
-    if (cursor) query.set("start_cursor", cursor);
-    const payload = await notionFetch(env, `/blocks/${id}/children?${query}`);
-    for (const raw of payload.results || []) {
-      if (budget.remaining-- <= 0) { budget.truncated = true; break; }
-      const block = normalizeBlock(raw);
-      if (!block) continue;
-      const hasInlineChildren = raw.has_children && raw.type !== "child_page" && raw.type !== "child_database";
-      if (hasInlineChildren) block.children = await getBlockChildren(env, raw.id, budget, depth + 1);
-      output.push(block);
-    }
-    if (payload.has_more && budget.remaining <= 0) budget.truncated = true;
-    cursor = payload.has_more && budget.remaining > 0 ? payload.next_cursor : undefined;
-    if (cursor && seenCursors.has(cursor)) throw new Error("Repeated Notion block pagination cursor");
-  } while (cursor);
-  return output;
+  // A nested block has no independent client cursor. Exhaust its children
+  // within the same depth, block-count and pagination guards as the root.
+  return (await getBlockChildrenChunk(env, id, budget, depth, "", Infinity)).blocks;
 }
 
 async function readArticleChunk(env: Env, pageId: string, budget: BlockReadState, cursor = "", version = "") {
@@ -1751,8 +1708,18 @@ async function readArticleChunk(env: Env, pageId: string, budget: BlockReadState
   // Most articles fit in the initial chunk. Reuse its normalized block tree
   // for the TOC instead of traversing the same Notion blocks a second time.
   if (!chunk.nextCursor && !budget.truncated) return { chunk, headings: headingsFromBlocks(chunk.blocks) };
-  const cached = headingIndexCache.get(`${pageId}:${version}`);
-  const persisted = cached?.headings || (env.DB ? await readHeadingCache(env.DB, pageId, version) : null);
+  const key = `${pageId}:${version}`;
+  const cached = headingIndexCache.get(key);
+  const persisted = cached?.headings && cached.expiresAt > Date.now()
+    ? cached.headings : env.DB ? await readHeadingCache(env.DB, pageId, version) : null;
+  // A complete prefix can seed the next index batch in this isolate. D1
+  // checkpoints take precedence and cold isolates still scan from the start.
+  if (!persisted && version && chunk.nextCursor && !budget.truncated && !headingJobCache.has(key)) {
+    setBoundedMap(headingJobCache, key, {
+      headings: headingsFromBlocks(chunk.blocks),
+      queue: [{ kind: "page", parentId: pageId, cursor: chunk.nextCursor, depth: 0 }],
+    }, 256);
+  }
   return { chunk, headings: persisted || [], headingsPending: !persisted };
 }
 
@@ -1840,16 +1807,17 @@ function toPost(page: any) {
 
 function toSitePagePost(page: any) {
   const properties = page.properties || {};
+  const locked = Boolean(plain(properties.password));
   return {
     id: page.id,
     title: (title(properties.title) || "未命名页面").replace(/_+$/, ""),
     slug: plain(properties.slug) || page.id,
-    summary: plain(properties.summary),
+    summary: locked ? "" : plain(properties.summary),
     category: "页面",
     tags: [],
     date: "",
     icon: notionDisplayEmoji(page),
-    locked: Boolean(plain(properties.password)),
+    locked,
   };
 }
 
@@ -1898,7 +1866,7 @@ function toSiteLink(page: any) {
     id: page.id,
     title: linkTitle,
     href,
-    summary: configLink ? plain(properties["备注"]) : plain(properties.summary),
+    summary: configLink ? plain(properties["备注"]) : isInternalPage && plain(properties.password) ? "" : plain(properties.summary),
     icon: notionDisplayEmoji(page),
     ...fileIcon(page, "link"),
     external,

@@ -106,15 +106,24 @@ export function WordCloudDialog({ open, posts, onClose }: { open: boolean; posts
   const [selectedWord, setSelectedWord] = useState("");
   const closeButton = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const previousOverflow = document.body.style.overflow;
+    const frame = document.querySelector<HTMLElement>(".blog-frame");
+    const previousFocus = document.activeElement;
+    // This dialog is portalled to the body. Keep keyboard navigation inside
+    // the modal, then return focus to the visible launcher without scrolling.
+    if (frame) frame.inert = true;
     document.body.style.overflow = "hidden";
-    closeButton.current?.focus();
+    closeButton.current?.focus({ preventScroll: true });
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       document.body.style.overflow = previousOverflow;
+      if (frame) frame.inert = false;
+      const launcher = previousFocus instanceof HTMLElement && previousFocus !== document.body && previousFocus.getClientRects().length
+        ? previousFocus : frame?.querySelector<HTMLElement>(".mobile-menu > summary");
+      launcher?.focus({ preventScroll: true });
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [open, onClose]);
@@ -197,7 +206,7 @@ export function WordCloudDialog({ open, posts, onClose }: { open: boolean; posts
             <>
               <p><strong>“{selected.word}”</strong> 出现在这些文章里</p>
               <div>
-                {relatedPosts.slice(0, 8).map((post) => <Link href={`/blog/${encodeURIComponent(post.slug)}`} onClick={onClose} key={post.id}>{post.title}</Link>)}
+                {relatedPosts.slice(0, 8).map((post) => <Link prefetch={false} href={`/blog/${encodeURIComponent(post.slug)}`} onClick={onClose} key={post.id}>{post.title}</Link>)}
                 {relatedPosts.length === 0 && <span>相关文章正在同步，请稍后再打开。</span>}
               </div>
             </>

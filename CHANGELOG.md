@@ -2,6 +2,14 @@
 
 All notable changes to blogonCF are documented here. Versions follow Semantic Versioning.
 
+## [1.2.11] - 2026-12-30
+
+- Load a single responsive camera texture and synchronize the S3 intro with image decoding. Respect reduced motion, early skip, and slow or missing assets.
+- Defer the word cloud, reuse navigation from a warm homepage, and shorten the transition to a single article navigation.
+- Share Post and Page rendering, restore password prompts for protected Pages, and support explicit retries after a failed first read.
+- Reuse complete chapter outlines and open ancestors, cancel stale requests on navigation, and avoid duplicate pagination when jumping between chapters.
+- Cover desktop and mobile intro playback, search, reader history, and interrupted loads in browser tests.
+
 ## [1.2.10] - 2026-12-09
 
 - Preserve the search index and sync cursor when Notion returns a row without a page ID.

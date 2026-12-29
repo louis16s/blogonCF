@@ -21,10 +21,10 @@ const bladeFrames = frames.map(({ f }) => blade(f)).join(";");
 const ringFrames = frames.map(({ i }) => String(-i * stopAngle)).join(";");
 
 // Native coordinates of the 1536 × 1024 body, centered on the front element.
-export function Rangefinder() {
+export function Rangefinder({ texture }: { texture: string }) {
   return <svg className="intro-camera" viewBox="-192 -128 1920 1280" focusable="false">
     <defs>
-      <image id="s3-body" href="/s3-chrome.webp" width="1536" height="1024" />
+      <image id="s3-body" href={texture} width="1536" height="1024" />
       <linearGradient id="s3-chrome" x2="0" y2="1">
         <stop stopColor="#474449"/><stop offset=".18" stopColor="#f9f6f3"/>
         <stop offset=".45" stopColor="#aaa6a4"/><stop offset=".82" stopColor="#696564"/>

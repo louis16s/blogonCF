@@ -34,7 +34,7 @@ test("rangefinder stops down, skips and respects reduced motion", async ({ page 
   await expect(camera).toBeVisible();
   await expect(camera.locator(".s3-blade")).toHaveCount(9);
   const texture = await camera.locator("#s3-body").getAttribute("href");
-  expect(texture).toBe("/s3-chrome.webp");
+  expect(texture).toMatch(/^\/s3-(compact|medium|chrome)\.webp$/);
   expect(await page.evaluate(path => performance.getEntriesByName(new URL(path!, location.href).href).length, texture)).toBe(1);
   const measurements = await camera.evaluate((node) => {
     const svg = node as SVGSVGElement;
@@ -54,6 +54,7 @@ test("rangefinder stops down, skips and respects reduced motion", async ({ page 
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.reload();
   await expect(camera).toBeHidden();
+  expect(await page.evaluate(() => performance.getEntriesByType("resource").filter(r => r.name.includes("/s3-")))).toHaveLength(0);
 });
 
 test("S3 winds from its ready position and presses only the shutter plunger", async ({ page }) => {

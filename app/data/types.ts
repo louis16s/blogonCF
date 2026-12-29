@@ -85,6 +85,7 @@ export type ChildPage = {
   accessSignature?: string;
   blocks: ContentBlock[];
   headings?: Array<{ id: string; label: string; level: number }>;
+  headingsPending?: boolean;
   nextCursor?: string;
   truncated?: boolean;
 };

@@ -1,4 +1,4 @@
-import type { ContentBlock, Post, SiteConfig } from "../app/data/types";
+import type { ContentBlock, Post, SiteConfig, SiteLink } from "../app/data/types";
 type HeadingSummary = { id: string; label: string; level: number };
 import { createRequestContext } from "./request-context";
 
@@ -13,6 +13,8 @@ export type ArticlePayload = {
   error?: string;
   status?: number;
   config?: SiteConfig;
+  links?: SiteLink[];
+  postCount?: number;
 };
 
 const articleContext = createRequestContext<ArticlePayload>("louis16s.blog.article-context");

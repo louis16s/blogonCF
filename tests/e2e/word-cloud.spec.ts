@@ -80,6 +80,8 @@ test("reopening the word cloud reuses an in-flight request", async ({ page }) =>
   await page.goto("/#word-cloud");
   const dialog = page.getByRole("dialog", { name: "词云" });
   await expect.poll(() => requests).toBe(1);
+  await expect(page.locator(".site-intro")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "关闭词云" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await page.evaluate(() => { window.location.hash = "word-cloud"; });

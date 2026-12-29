@@ -181,6 +181,43 @@ test("public site bootstrap deduplicates upstream Notion reads within its freshn
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test("a disabled intro sends no camera and an article reuses the public sidebar snapshot", async () => {
+  const worker = await loadWorker();
+  const previousFetch = globalThis.fetch;
+  let indexReads = 0;
+  const post = { id: "post", properties: {
+    title: { title: [{ plain_text: "示例文章" }] }, slug: { rich_text: [{ plain_text: "reader" }] },
+    type: { select: { name: "Post" } }, status: { select: { name: "Published" } },
+  } };
+  globalThis.fetch = async (input, init = {}) => {
+    if (String(input).includes("/data_sources/config-off/query")) return Response.json({ results: [{ properties: {
+      "启用": { checkbox: true }, "配置名": { title: [{ plain_text: "INTRO_ENABLED" }] },
+      "配置值": { rich_text: [{ plain_text: "false" }] },
+    } }] });
+    if (String(input).includes("/children")) return Response.json({ results: [] });
+    const body = String(init.body);
+    if (!body.includes('"slug"')) indexReads++;
+    if (body.includes('"Post"')) return Response.json({ results: [post] });
+    return Response.json({ results: [{ id: "about", properties: {
+      type: { select: { name: "Page" } }, title: { title: [{ plain_text: "关于作者" }] },
+      slug: { rich_text: [{ plain_text: "me" }] },
+    } }] });
+  };
+  try {
+    const env = { NOTION_TOKEN: "fixture", NOTION_CONFIG_DATA_SOURCE_ID: "config-off", NOTION_DATA_SOURCE_ID: "fixture-site" };
+    const home = await worker.fetch(new Request("http://localhost/"), env, context);
+    const markup = await home.text();
+    assert.match(markup, /示例文章/);
+    assert.doesNotMatch(markup, /class="site-intro"|s3-.*?\.webp|intro-playing/);
+    const firstReads = indexReads;
+    const article = await worker.fetch(new Request("http://localhost/blog/reader"), env, context);
+    const html = await article.text();
+    assert.match(html, /关于作者/);
+    assert.match(html, /1 篇公开文章/);
+    assert.equal(indexReads, firstReads, "rendering the article shell must not re-query the index");
+  } finally { globalThis.fetch = previousFetch; }
+});
+
 test("homepage edge hits do not read Notion config before checking the cache", async () => {
   const previousCaches = globalThis.caches;
   const previousFetch = globalThis.fetch;
@@ -235,7 +272,8 @@ test("client refresh failures preserve the last verified homepage and article co
   ]);
   assert.match(blog, /setSyncState\("unavailable"\)/);
   assert.doesNotMatch(blog, /\.catch\(\(\) => \{ setPosts\(\[\]\)/);
-  assert.match(article, /文章暂时无法读取，请刷新页面重试/);
+  assert.match(article, /正文暂时无法读取，请重试/);
+  assert.match(article, /onClick=\{\(\) => void load\(\)\}>重试读取/);
   assert.doesNotMatch(article, /setInterval\(refresh/);
   assert.doesNotMatch(article, /setPost\(undefined\)|setBlocks\(\[\]\)|setLocked\(false\)/);
 });
@@ -316,7 +354,7 @@ test("overview renders every article immediately while retaining search and cate
   assert.match(blog, /<ContentFooter id="about" siteConfig=\{siteConfig\} postCount=\{posts\.length\}/);
   assert.doesNotMatch(blog, /最近常出现|buildWordCloud\(posts\)/);
   assert.match(blog, /<WordCloudDialog open=\{wordCloudOpen\}/);
-  assert.match(sidebar, /config\.wordCloudEnabled[\s\S]*href="\/#word-cloud"[\s\S]*SITE_LABELS\.wordCloud/);
+  assert.match(sidebar, /config\.wordCloudEnabled[\s\S]*href=\{wordCloudHref\}[\s\S]*SITE_LABELS\.wordCloud/);
   assert.match(blog, /post\.icon \? <span className="post-emoji"/, "article cards should render the Notion page emoji when present");
   assert.doesNotMatch(blog, /post\.icon \|\|/, "article cards without a Notion emoji must not invent one");
   assert.doesNotMatch(blog, /categoryIcons|post-icon|Heart|MapTrifold/, "category guesses must not replace Notion icons");
@@ -391,7 +429,7 @@ test("rangefinder intro uses independent mechanical controls, lasts at least fiv
   assert.doesNotMatch(layout, /IntroSequence|INTRO_BOOTSTRAP_SCRIPT/);
   assert.match(layout, /THEME_BOOTSTRAP_SCRIPT/);
   assert.match(layout, /suppressHydrationWarning/);
-  assert.match(home, /<IntroSequence enabled=\{payload\?\.config\.introEnabled\}/);
+  assert.match(home, /payload\?\.config\.introEnabled !== false[\s\S]*<IntroSequence /);
   assert.match(home, /INTRO_BOOTSTRAP_SCRIPT/);
   assert.match(intro, /INTRO_DURATION_MS/);
   assert.match(intro, /useLayoutEffect/, "in-app navigation must start the homepage intro before paint");
@@ -399,7 +437,7 @@ test("rangefinder intro uses independent mechanical controls, lasts at least fiv
   assert.match(intro, /completeIntro\(document\.documentElement/);
   assert.ok(INTRO_DURATION_MS >= 5_000);
   assert.match(intro, />跳过<\/button>/);
-  assert.match(intro, /<Rangefinder \/>/);
+  assert.match(intro, /<Rangefinder texture=\{texture\} \/>/);
   assert.match(intro, /<strong>\{title\}<\/strong>/);
   assert.doesNotMatch(intro, /FRAME 01/);
   assert.match(intro, /正在对焦生活/);
@@ -460,7 +498,7 @@ test("homepage article cards keep their motion-safe transition without duplicate
     readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
   ]);
   assert.doesNotMatch(explorer, /warmArticleDocument|onPreload|cache: "force-cache"/, "no-store documents must not be fetched twice for navigation");
-  assert.match(explorer, /ARTICLE_TRANSITION_MS = 840/);
+  assert.match(explorer, /ARTICLE_TRANSITION_MS = 500/);
   assert.match(explorer, /window\.location\.assign\(href\)/, "article transitions must finish with a context-safe document navigation");
   assert.match(explorer, /window\.addEventListener\("pageshow", resetArticleTransition\)/, "bfcache restores must clear the completed transition layer");
   assert.match(explorer, /articleNavigationAttemptRef\.current !== navigationAttempt/, "a restored page must invalidate suspended navigation work");
@@ -489,9 +527,10 @@ test("HTML document responses share one cache variant across warmup and navigati
 
 test("intro bootstrap plays on reload and respects reduced motion", () => {
   const runBootstrap = (reducedMotion = false) => {
-    const document = { documentElement: { dataset: {} } };
+    const document = { documentElement: { dataset: {} }, addEventListener() {} };
     const window = {
       matchMedia: () => ({ matches: reducedMotion }),
+      setTimeout() {},
     };
     vm.runInNewContext(INTRO_BOOTSTRAP_SCRIPT, { document, window });
     return { document, window };
@@ -625,7 +664,7 @@ test("article header stays compact and the password form supports keyboard submi
   assert.match(css, /\.article-shell article \{[^}]*padding: 8px 0 70px;/);
   assert.match(articlePage, /<NotionContentPage slug=\{decoded\}/);
   assert.doesNotMatch(articlePage, /showHomeLink/);
-  assert.match(contentPage, /<SiteSidebar siteConfig=\{payload\?\.config\} \/>/);
+  assert.match(contentPage, /<SiteSidebar siteConfig=\{payload\.config\} siteLinks=\{payload\.links\} postCount=\{payload\.postCount\} \/>/);
   assert.doesNotMatch(contentPage, /showHomeLink|返回主页/);
   assert.doesNotMatch(articlePage, /返回全部文章|article-return/);
   assert.doesNotMatch(contentPage, /返回全部文章|article-return/);
@@ -2008,7 +2047,9 @@ test("large child pages resolve every Notion cursor in one authenticated respons
     assert.equal(response.status, 200);
     const payload = await response.json();
     assert.deepEqual(payload.child.blocks.map((block) => block.id), ["chunk-1", "chunk-2"]);
-    assert.deepEqual(payload.child.headings, [], "a body response must never expose a partial table of contents");
+    assert.deepEqual(payload.child.headings.map(({ label }) => label), ["第一章", "第二章"]);
+    assert.equal(blockRequests.length, 2, "a complete child body supplies its TOC without a separate traversal");
+    assert.ok(!payload.child.headingsPending);
     const headingsResponse = await worker.fetch(new Request("http://localhost/api/content/child?headings=1", { method: "POST", headers: childHeaders, body: JSON.stringify({ slug: "long-index", pageId: childId }) }), env, context);
     assert.equal(headingsResponse.status, 200);
     const headingsPayload = await headingsResponse.json();
@@ -2033,15 +2074,15 @@ test("long articles return bounded chunks and expose a continuation cursor", asy
       return Response.json({
         results: Array.from({ length: count }, (_, index) => ({
           id: `block-${pageNumber}-${index}`,
-          type: "paragraph",
+          type: index === 0 ? "heading_2" : "paragraph",
           has_children: false,
-          paragraph: { rich_text: [{ plain_text: `第 ${pageNumber}-${index} 段`, annotations: {} }] },
+          [index === 0 ? "heading_2" : "paragraph"]: { rich_text: [{ plain_text: `第 ${pageNumber}-${index} 段`, annotations: {} }] },
         })),
         has_more: pageNumber < 4,
         next_cursor: pageNumber < 4 ? `page_${pageNumber + 1}` : null,
       });
     }
-    if (url.includes("/data_sources/source-id/query")) return Response.json({ results: [{ id: pageId, properties: {
+    if (url.includes("/data_sources/source-id/query")) return Response.json({ results: [{ id: pageId, last_edited_time: "2026-12-29T00:00:00Z", properties: {
       type: { select: { name: "Post" } }, status: { select: { name: "Published" } },
       title: { title: [{ plain_text: "超长文章" }] }, slug: { rich_text: [{ plain_text: "long-post" }] }, summary: { rich_text: [] }, category: { select: null }, tags: { multi_select: [] }, date: { date: null }, password: { rich_text: [] },
     } }], has_more: false });
@@ -2065,11 +2106,11 @@ test("long articles return bounded chunks and expose a continuation cursor", asy
     assert.equal(blockRequests.length, 4, "continuation responses do not repeat the heading traversal");
     const directory = await worker.fetch(new Request("http://localhost/api/content/post/long-post?headings=1"), env, context);
     assert.equal(directory.status, 200);
-    assert.ok(Array.isArray((await directory.json()).headings));
-    assert.equal(blockRequests.length, 8, "the separate directory request follows all Notion cursors");
+    assert.deepEqual((await directory.json()).headings.map(item => item.label), ["第 1-0 段", "第 2-0 段", "第 3-0 段", "第 4-0 段"]);
+    assert.equal(blockRequests.length, 5, "the heading index resumes after the already-read prefix");
     const repeated = await worker.fetch(new Request("http://localhost/api/content/post/long-post?cursor=repeat"), env, context);
     assert.ok(repeated.status >= 500);
-    assert.equal(blockRequests.length, 9, "a repeated continuation cursor stops after one upstream request");
+    assert.equal(blockRequests.length, 6, "a repeated continuation cursor stops after one upstream request");
   } finally { globalThis.fetch = originalFetch; }
 
 });
@@ -2144,9 +2185,9 @@ test("article renderer opens child pages internally instead of linking to Notion
   assert.match(article, /contentKind === "page" \? "\/api\/content\/page-child" : "\/api\/content\/child"/);
   assert.match(article, /history\.pushState/);
   assert.match(article, /const restoreChildPath = useCallback/);
-  assert.match(article, /for \(let index = 0; index < pageIds\.length; index\+\+\)/);
+  assert.match(article, /for \(let index = shared; index < pageIds\.length; index\+\+\)/);
   assert.match(article, /searchParams\.getAll\("child"\)/, "deep links must restore every breadcrumb instead of only the final page");
-  assert.match(article, /case "child_page": return block\.pageId/);
+  assert.match(article, /case "child_page":[\s\S]*onOpenChild\(block\.pageId!/);
   assert.match(article, /const isChildView = childOpening \|\| Boolean\(activeChild\)/);
   assert.match(article, /\{!isChildView \? <header className="article-head">/);
   assert.match(article, /返回上一级/);
@@ -2156,7 +2197,7 @@ test("article renderer opens child pages internally instead of linking to Notion
   assert.match(article, /case "table_of_contents": return null/, "Notion TOC blocks must not be duplicated inside the article body");
   assert.doesNotMatch(article, /collectHeadings|\btoc=\{/, "removed inline TOC data must not keep flowing through the block renderer");
   assert.doesNotMatch(css, /\.notion-toc/, "the removed inline TOC must not leave dead styles behind");
-  assert.match(article, /article-toc:navigate/, "sidebar headings must be able to request unloaded article chunks before scrolling");
+  assert.match(article, /articleToc\?\.pendingHeadingId/, "the sidebar and reader should share a single target");
   assert.doesNotMatch(article, /block\.icon \?[^\n]+: <FileText/, "child pages without a Notion emoji must not receive a made-up icon");
   assert.doesNotMatch(explorer, /post\.icon \|\| "📝"/, "article cards must only show icons supplied by Notion");
   assert.doesNotMatch(css, /\.child-document::before/);
@@ -2179,11 +2220,10 @@ test("TOC clicks survive in-flight prefetches and keep loading until the target 
     readFile(new URL("../app/components/SiteSidebar.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
   ]);
-  assert.match(article, /pendingHeadingIdRef/);
-  assert.match(article, /Auto-prefetch and TOC navigation share the same continuation channel/);
-  assert.match(article, /while \(!findAndScroll\(\) && current\.nextCursor\)/);
-  assert.match(article, /findAfterRender/);
-  assert.doesNotMatch(article, /if \(findAndScroll\(\) \|\| childRequestRef\.current\) return/);
+  assert.match(sidebar, /articleToc\.setPendingHeadingId\(id\)/);
+  assert.match(article, /document\.getElementById\(pendingHeadingId\)/);
+  assert.match(article, /if \(activeChild\?\.nextCursor\) \{ loadMoreChild\(\); return; \}/);
+  assert.match(article, /if \(!activeChild && nextCursor\) \{ loadMoreContent\(\); return; \}/);
   assert.match(context, /pendingHeadingId/);
   assert.match(sidebar, /aria-busy=\{pendingHeadingId === heading\.id \|\| undefined\}/);
   assert.match(sidebar, /resolvedHeadings\.length > 0/);

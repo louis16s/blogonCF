@@ -56,6 +56,7 @@ export function SiteSidebar({ siteLinks, postCount, syncState, categories = [], 
   const toolLinks = useMemo(() => resolvedLinks.filter((link) => link.kind === "tool"), [resolvedLinks]);
   const navLinks = useMemo(() => resolvedLinks.filter((link) => link.kind === "nav"), [resolvedLinks]);
   const rssLink = resolvedLinks.find((link) => link.kind === "rss");
+  const wordCloudHref = onCategoryChange ? "#word-cloud" : "/#word-cloud";
   const aboutLink = navLinks.find((link) => link.href.includes("#about") || link.title.includes("关于"));
   const newsLink = navLinks.find((link) => link.href.includes("/page/links") || link.title.includes("资讯"));
   const sitemapLink = navLinks.find((link) => link.href.includes("sitemap") || link.title.includes("地图"));
@@ -69,18 +70,21 @@ export function SiteSidebar({ siteLinks, postCount, syncState, categories = [], 
     : resolvedSyncState === "loading" ? "正在读取公开文章" : "内容源暂时不可用";
   const syncLabel = resolvedSyncState === "live" ? "Notion 实时同步中" : resolvedSyncState === "loading" ? "正在同步" : "同步中断";
   const navigateToHeading = (event: React.MouseEvent<HTMLAnchorElement>, id: string) => {
+    if (!articleToc || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    window.dispatchEvent(new CustomEvent("article-toc:navigate", { detail: { id } }));
+    articleToc.setPendingHeadingId(id);
   };
 
   return (
     <aside className="site-sidebar" aria-label="站点导航">
       <div className="sidebar-main">
         <div className="sidebar-brand">
-          <Link className="sidebar-identity" href="/" aria-label="返回首页">
+          {/* A document navigation runs the homepage's pre-paint intro script. */}
+          {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+          <a className="sidebar-identity" href="/" aria-label="返回首页">
             {config.avatarUrl ? <img src={config.avatarUrl} alt={config.author} width="52" height="52" /> : null}
             <strong>{config.author}</strong>
-          </Link>
+          </a>
         </div>
 
         <nav className="sidebar-nav" aria-label="主导航">
@@ -92,16 +96,16 @@ export function SiteSidebar({ siteLinks, postCount, syncState, categories = [], 
           {newsLink && (newsLink.external ? (
             <a href={newsLink.href} target="_blank" rel="noreferrer"><Newspaper aria-hidden size={19} weight="regular" />{newsLink.title || "资讯"}</a>
           ) : (
-            <Link href={newsLink.href}><Newspaper aria-hidden size={19} weight="regular" />{newsLink.title || "资讯"}</Link>
+            <Link prefetch={false} href={newsLink.href}><Newspaper aria-hidden size={19} weight="regular" />{newsLink.title || "资讯"}</Link>
           ))}
           {extraNavLinks.map((link) => link.external ? (
             <a href={link.href} target="_blank" rel="noreferrer" key={link.id}><ArrowSquareOut aria-hidden size={19} />{link.title}</a>
           ) : (
-            <Link href={link.href} key={link.id}><Compass aria-hidden size={19} />{link.title}</Link>
+            <Link prefetch={false} href={link.href} key={link.id}><Compass aria-hidden size={19} />{link.title}</Link>
           ))}
         </nav>
 
-        {config.wordCloudEnabled ? <Link className="sidebar-cloud-link" href="/#word-cloud"><Cloud aria-hidden size={17} weight="regular" />{SITE_LABELS.wordCloud}</Link> : null}
+        {config.wordCloudEnabled ? <a className="sidebar-cloud-link" href={wordCloudHref}><Cloud aria-hidden size={17} weight="regular" />{SITE_LABELS.wordCloud}</a> : null}
 
         {toolLinks.length > 0 && (
           <details
@@ -165,14 +169,14 @@ export function SiteSidebar({ siteLinks, postCount, syncState, categories = [], 
             {newsLink && (newsLink.external ? (
               <a href={newsLink.href} target="_blank" rel="noreferrer">{newsLink.title || "资讯"}<small>外部</small></a>
             ) : (
-              <Link href={newsLink.href}>{newsLink.title || "资讯"}</Link>
+              <Link prefetch={false} href={newsLink.href}>{newsLink.title || "资讯"}</Link>
             ))}
             {extraNavLinks.map((link) => link.external ? (
               <a href={link.href} target="_blank" rel="noreferrer" key={link.id}>{link.title}<small>外部</small></a>
             ) : (
-              <Link href={link.href} key={link.id}>{link.title}</Link>
+              <Link prefetch={false} href={link.href} key={link.id}>{link.title}</Link>
             ))}
-            {config.wordCloudEnabled ? <Link href="/#word-cloud">{SITE_LABELS.wordCloud}</Link> : null}
+            {config.wordCloudEnabled ? <a href={wordCloudHref}>{SITE_LABELS.wordCloud}</a> : null}
             {toolLinks.length > 0 && (
               <details className="mobile-menu-group mobile-menu-disclosure">
                 <summary><span>{SITE_LABELS.tools}</span><small>{toolLinks.length}</small><CaretDown className="section-caret" aria-hidden size={13} /></summary>
@@ -221,7 +225,7 @@ export function SiteSidebar({ siteLinks, postCount, syncState, categories = [], 
           <span className={`source ${resolvedSyncState === "live" ? "live" : ""}`}>{syncLabel}</span>
         </div>
         {config.repositoryUrl ? <a className="sidebar-repo-link" href={config.repositoryUrl} target="_blank" rel="noreferrer"><GithubLogo aria-hidden size={14} />{repositoryLabel(config.repositoryUrl)}</a> : null}
-        {config.rssEnabled && rssLink ? <Link className="sidebar-repo-link" href={rssLink.href}><Rss aria-hidden size={14} />{SITE_LABELS.rss}</Link> : null}
+        {config.rssEnabled && rssLink ? <a className="sidebar-repo-link" href={rssLink.href}><Rss aria-hidden size={14} />{SITE_LABELS.rss}</a> : null}
       </div>
     </aside>
   );

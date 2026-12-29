@@ -18,7 +18,6 @@ type ArticleClientProps = {
   initialHeadingsPending?: boolean;
   initialNextCursor?: string;
   initialLocked?: boolean;
-  initialFetched?: boolean;
   initialError?: string;
   initialTruncated?: boolean;
   siteConfig?: SiteConfig;
@@ -59,13 +58,16 @@ async function requestChildPage(endpoint: string, payload: Record<string, unknow
   return data.child;
 }
 
-async function requestChildHeadings(endpoint: string, payload: Record<string, unknown>, signal: AbortSignal): Promise<TocItem[]> {
+async function requestHeadings(endpoint: string, signal: AbortSignal, payload?: Record<string, unknown>): Promise<TocItem[]> {
   // Heading indexes are built incrementally on the Worker. Avoid a tight
   // request loop while D1 resumes the job. The Worker checkpoints progress
   // after each bounded batch, so allow enough polls for large nested pages
   // while keeping the number of extra invocations finite.
   for (let attempt = 0; attempt < 12; attempt++) {
-    const response = await fetch(`${endpoint}?headings=1`, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(payload), signal });
+    const response = await fetch(`${endpoint}?headings=1`, {
+      credentials: "same-origin", signal,
+      ...(payload ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) } : {}),
+    });
     const data = await response.json();
     if (response.status === 202) {
       const retryAfter = Number(response.headers.get("retry-after"));
@@ -76,7 +78,9 @@ async function requestChildHeadings(endpoint: string, payload: Record<string, un
       continue;
     }
     if (!response.ok) throw new Error(data.error || "目录暂时无法读取");
-    return Array.isArray(data.child?.headings) ? data.child.headings : [];
+    const result = payload ? data.child : data;
+    if (!Array.isArray(result?.headings)) throw new Error("目录数据不完整");
+    return result.headings;
   }
   throw new Error("目录仍在建立，请稍后重新打开此页面");
 }
@@ -106,20 +110,19 @@ function childContinuationSet(seen: Map<string, Set<string>>, id: string): Set<s
   return page;
 }
 
-export function ArticleClient({ slug, contentKind = "post", initialPost, initialBlocks = [], initialHeadings = [], initialHeadingsPending = false, initialNextCursor, initialLocked = false, initialFetched = false, initialError = "", initialTruncated = false, siteConfig }: ArticleClientProps) {
+export function ArticleClient({ slug, contentKind = "post", initialPost, initialBlocks = [], initialHeadings = [], initialHeadingsPending = false, initialNextCursor, initialLocked = false, initialError = "", initialTruncated = false, siteConfig }: ArticleClientProps) {
   const articleToc = useArticleToc();
   const [post, setPost] = useState<Post | undefined>(initialPost);
   const [blocks, setBlocks] = useState<ContentBlock[]>(initialBlocks);
   const [headings, setHeadings] = useState<TocItem[]>(initialHeadings);
   const [locked, setLocked] = useState(initialLocked);
-  const [loading, setLoading] = useState(!initialFetched);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState(initialError);
   const [truncated, setTruncated] = useState(initialTruncated);
   const [nextCursor, setNextCursor] = useState(initialNextCursor);
   const [continuationLoading, setContinuationLoading] = useState(false);
   const [continuationError, setContinuationError] = useState("");
   const [headingsPending, setHeadingsPending] = useState(initialHeadingsPending);
-  const [headingsError, setHeadingsError] = useState(false);
   const [childTrail, setChildTrail] = useState<ChildPage[]>([]);
   const [childOpening, setChildOpening] = useState(false);
   const [childContinuationLoading, setChildContinuationLoading] = useState(false);
@@ -128,14 +131,9 @@ export function ArticleClient({ slug, contentKind = "post", initialPost, initial
   const [feeds, setFeeds] = useState<ExternalFeed[]>([]);
   const [feedsLoading, setFeedsLoading] = useState(false);
   const retryVersion = articleToc?.retryVersion ?? 0;
-  const childIdRef = useRef("");
   const childTrailRef = useRef<ChildPage[]>([]);
   const childRequestRef = useRef<AbortController | null>(null);
-  const childHeadingRequestRef = useRef<AbortController | null>(null);
-  const pendingHeadingIdRef = useRef("");
-  const handledTocRetryRef = useRef(retryVersion);
-  const nextCursorRef = useRef(initialNextCursor);
-  const continuationLoadedRef = useRef(false);
+  const rootRequestRef = useRef<AbortController | null>(null);
   const rootCursorsRef = useRef(new Set<string>());
   const childCursorsRef = useRef(new Map<string, Set<string>>());
   const contentEndpoint = contentKind === "page" ? "/api/content/page" : "/api/content/post";
@@ -143,292 +141,112 @@ export function ArticleClient({ slug, contentKind = "post", initialPost, initial
   const setTocHeadings = articleToc?.setHeadings;
   const setTocStatus = articleToc?.setStatus;
   const setPendingHeadingId = articleToc?.setPendingHeadingId;
-  const setRootCursor = useCallback((cursor?: string) => {
-    nextCursorRef.current = cursor;
-    setNextCursor(cursor);
+  const pendingHeadingId = articleToc?.pendingHeadingId;
+  const activeChild = childTrail.at(-1);
+  const activeId = activeChild?.id;
+  const directory = activeChild ? activeChild.headings : headings;
+  const needsDirectory = activeChild
+    ? activeChild.headingsPending ?? Boolean(activeChild.nextCursor || activeChild.truncated)
+    : headingsPending;
+
+  const commitTrail = useCallback((trail: ChildPage[]) => {
+    childTrailRef.current = trail;
+    setChildTrail(trail);
   }, []);
 
-  useEffect(() => {
-    rootCursorsRef.current.clear();
-    childCursorsRef.current.clear();
-  }, [slug, contentKind]);
+  const updateChild = useCallback((id: string, update: (child: ChildPage) => ChildPage) => {
+    const current = childTrailRef.current;
+    const child = current.at(-1);
+    if (child?.id === id) commitTrail([...current.slice(0, -1), update(child)]);
+  }, [commitTrail]);
 
+  // A complete body already contains its entire outline. Only a pending
+  // index needs polling. Changing pages cancels that work, independently of
+  // reading or paginating the body.
   useEffect(() => {
-    const activeChild = childTrail.at(-1);
-    if (activeChild) setTocHeadings?.(activeChild.headings || []);
-    else {
-      setTocHeadings?.(headings);
-      setTocStatus?.(headingsPending ? "loading" : headingsError ? "error" : "ready");
-    }
-  }, [childTrail, headings, headingsError, headingsPending, setTocHeadings, setTocStatus]);
-
-  useEffect(() => {
-    if (!headingsPending || locked || childTrail.length > 0) return;
-    const controller = new AbortController();
-    const read = async () => {
-      for (let attempt = 0; attempt < 12; attempt++) {
-        const response = await fetch(`${contentEndpoint}/${encodeURIComponent(slug)}?headings=1`, { credentials: "same-origin", signal: controller.signal });
-        const data = await response.json();
-        if (response.status === 202) {
-          const seconds = Number(response.headers.get("retry-after"));
-          await abortableDelay(Number.isFinite(seconds) && seconds > 0 ? Math.min(4000, seconds * 1000) : Math.min(4000, 250 * 2 ** attempt), controller.signal);
-          continue;
-        }
-        if (!response.ok) throw new Error(data.error || "目录暂时无法读取");
-        setHeadings(Array.isArray(data.headings) ? data.headings : []);
-        setHeadingsPending(false);
-        return;
-      }
-      throw new Error("目录仍在建立，请稍后刷新重试");
-    };
-    void read().catch(() => {
-      if (!controller.signal.aborted) { setHeadingsPending(false); setHeadingsError(true); setTocStatus?.("error"); }
-    });
-    return () => controller.abort();
-  }, [childTrail.length, contentEndpoint, headingsPending, locked, setTocStatus, slug]);
-
-  useEffect(() => {
-    if (retryVersion === handledTocRetryRef.current) return;
-    handledTocRetryRef.current = retryVersion;
-    setError("");
-    const activeChild = childTrailRef.current.at(-1);
-    if (!activeChild) {
-      setHeadingsError(false);
-      setHeadingsPending(true);
-      return;
-    }
-
-    childHeadingRequestRef.current?.abort();
-    const controller = new AbortController();
-    childHeadingRequestRef.current = controller;
-    setChildError("");
-    setTocStatus?.("loading");
-    void requestChildHeadings(childEndpoint, {
-      slug,
-      pageId: activeChild.id,
-      accessSignature: activeChild.accessSignature,
-      trail: childTrailRef.current.slice(0, -1).map((item) => item.id),
-    }, controller.signal).then((fullHeadings) => {
-      setChildTrail((current) => {
-        const index = current.findIndex((item) => item.id === activeChild.id);
-        if (index < 0) return current;
-        const next = [...current];
-        next[index] = { ...next[index], headings: fullHeadings };
-        childTrailRef.current = next;
-        return next;
-      });
+    if (locked || childOpening) {
+      setTocHeadings?.([]);
       setTocStatus?.("ready");
-    }).catch((reason) => {
-      if (reason.name !== "AbortError") { setChildError(reason.message || "目录暂时无法读取"); setTocStatus?.("error"); }
-    }).finally(() => {
-      if (childHeadingRequestRef.current === controller) childHeadingRequestRef.current = null;
-    });
-    return () => controller.abort();
-  }, [childEndpoint, retryVersion, setTocStatus, slug]);
-
-  const navigateToHeading = useCallback(async (id: string) => {
-    pendingHeadingIdRef.current = id;
-    setPendingHeadingId?.(id);
-    const finishNavigation = () => {
-      if (pendingHeadingIdRef.current !== id) return;
-      pendingHeadingIdRef.current = "";
-      setPendingHeadingId?.("");
-    };
-    const findAndScroll = () => {
-      const target = document.getElementById(id);
-      if (!target) return false;
-      const url = new URL(window.location.href);
-      url.hash = id;
-      window.history.replaceState(window.history.state, "", url);
-      target.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
-      finishNavigation();
-      return true;
-    };
-    const findAfterRender = async () => {
-      for (let frame = 0; frame < 4; frame++) {
-        if (findAndScroll()) return true;
-        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
-      }
-      return findAndScroll();
-    };
-    if (findAndScroll() || childRequestRef.current || continuationLoading) return;
-    const activeChild = childTrailRef.current.at(-1);
-    if (activeChild) {
-      const controller = new AbortController();
-      childRequestRef.current = controller;
-      setChildContinuationError("");
-      setChildContinuationLoading(true);
-      let current = activeChild;
-      try {
-        while (!findAndScroll() && current.nextCursor) {
-          const cursor = current.nextCursor;
-          const page = await requestChildPage(childEndpoint, { slug, pageId: current.id, accessSignature: current.accessSignature, trail: childTrailRef.current.map((item) => item.id), cursor }, controller.signal);
-          recordContinuationCursor(childContinuationSet(childCursorsRef.current, current.id), cursor, page.nextCursor);
-          current = { ...current, blocks: [...current.blocks, ...page.blocks], nextCursor: page.nextCursor, truncated: Boolean(current.truncated || page.truncated) };
-          const index = childTrailRef.current.findIndex((item) => item.id === current.id);
-          if (index < 0) break;
-          const next = [...childTrailRef.current];
-          next[index] = current;
-          childTrailRef.current = next;
-          setChildTrail(next);
-          if (await findAfterRender()) break;
-        }
-        if (!await findAfterRender() && !current.nextCursor) {
-          finishNavigation();
-          setChildError("目录标题已从 Notion 更新，请重新打开这篇文章");
-        }
-      } catch (reason) {
-        if (reason instanceof Error && reason.name !== "AbortError") {
-          finishNavigation();
-          setChildContinuationError(reason.message || "章节暂时无法定位");
-        }
-      } finally {
-        if (childRequestRef.current === controller) childRequestRef.current = null;
-        setChildContinuationLoading(false);
-      }
       return;
     }
-    setContinuationError("");
-    setContinuationLoading(true);
-    try {
-      while (!findAndScroll() && nextCursorRef.current) {
-        const cursor = nextCursorRef.current;
-        const endpoint = `${contentEndpoint}/${encodeURIComponent(slug)}?cursor=${encodeURIComponent(cursor)}`;
-        const response = await fetch(endpoint, { credentials: "same-origin", cache: "no-store" });
-        const data = await response.json();
-        if (!response.ok || data.locked) throw new Error(data.error || "后续内容暂时无法读取");
-        recordContinuationCursor(rootCursorsRef.current, cursor, data.nextCursor);
-        continuationLoadedRef.current = true;
-        setBlocks((currentBlocks) => [...currentBlocks, ...(data.blocks || [])]);
-        setRootCursor(data.nextCursor);
-        setTruncated((currentTruncated) => Boolean(currentTruncated || data.truncated));
-        if (await findAfterRender()) break;
-      }
-      if (!await findAfterRender() && !nextCursorRef.current) {
-        finishNavigation();
-        setError("目录标题已从 Notion 更新，请刷新后重试");
-      }
-    } catch (reason) {
-      if (reason instanceof Error && reason.name !== "AbortError") {
-        finishNavigation();
-        setContinuationError(reason.message || "章节暂时无法定位");
-      }
-    } finally {
-      setContinuationLoading(false);
+    setTocHeadings?.(directory || []);
+    if (!needsDirectory) {
+      setTocStatus?.("ready");
+      return;
     }
-  }, [childEndpoint, contentEndpoint, continuationLoading, setPendingHeadingId, setRootCursor, slug]);
-
-  // Auto-prefetch and TOC navigation share the same continuation channel. If
-  // a click arrives while a chunk is in flight, keep it queued and resume as
-  // soon as that request commits instead of silently discarding the click.
-  useEffect(() => {
-    const id = pendingHeadingIdRef.current;
-    if (!id || childRequestRef.current || childOpening || childContinuationLoading || continuationLoading) return;
-    const frame = window.requestAnimationFrame(() => { void navigateToHeading(id); });
-    return () => window.cancelAnimationFrame(frame);
-  }, [childContinuationLoading, childOpening, childTrail, continuationLoading, navigateToHeading, nextCursor]);
-
-  useEffect(() => {
-    const onNavigate = (event: Event) => {
-      const id = (event as CustomEvent<{ id?: string }>).detail?.id;
-      if (id) void navigateToHeading(id);
-    };
-    window.addEventListener("article-toc:navigate", onNavigate);
-    return () => window.removeEventListener("article-toc:navigate", onNavigate);
-  }, [navigateToHeading]);
-
-  const loadChild = useCallback((pageId: string, accessSignature?: string, updateHistory = true, authorizedTrail?: string[]) => {
-    pendingHeadingIdRef.current = "";
-    setPendingHeadingId?.("");
-    childRequestRef.current?.abort();
-    childHeadingRequestRef.current?.abort();
     const controller = new AbortController();
-    childRequestRef.current = controller;
-    setChildOpening(true); setChildContinuationLoading(false); setChildContinuationError(""); setChildError("");
-    scrollToArticleStart();
-    const requestTrail = authorizedTrail || childTrailRef.current.map((item) => item.id);
-    requestChildPage(childEndpoint, { slug, pageId, accessSignature, trail: requestTrail }, controller.signal)
-      .then((child) => {
-        childCursorsRef.current.delete(child.id);
-        childIdRef.current = child.id;
-        setChildTrail((current) => {
-          const previous = current.findIndex((item) => item.id === child.id);
-          const next = previous >= 0 ? current.slice(0, previous + 1) : [...current, child];
-          childTrailRef.current = next;
-          return next;
-        });
-        if (updateHistory) {
-          const url = new URL(window.location.href);
-          url.searchParams.delete("child");
-          for (const id of [...requestTrail, child.id]) url.searchParams.append("child", id);
-          window.history.pushState({ children: [...requestTrail, child.id] }, "", url);
-        }
-        // The TOC is always fetched independently. A page can be truncated by
-        // deeply nested blocks even when its top-level nextCursor is empty.
-        const headingController = new AbortController();
-        childHeadingRequestRef.current = headingController;
-        void requestChildHeadings(childEndpoint, { slug, pageId: child.id, accessSignature: child.accessSignature, trail: childTrailRef.current.map((item) => item.id) }, headingController.signal)
-          .then((fullHeadings) => {
-            setChildTrail((current) => {
-              const index = current.findIndex((item) => item.id === child.id);
-              if (index < 0) return current;
-              const next = [...current];
-              next[index] = { ...next[index], headings: fullHeadings };
-              childTrailRef.current = next;
-              return next;
-            });
-            setTocStatus?.("ready");
-          })
-          .catch((reason) => {
-            if (reason.name !== "AbortError") {
-              setChildError(reason.message || "目录暂时无法读取");
-              setTocStatus?.("error");
-            }
-          })
-          .finally(() => { if (childHeadingRequestRef.current === headingController) childHeadingRequestRef.current = null; });
-        setTocStatus?.("loading");
-      })
-      .catch((reason) => { if (reason.name !== "AbortError") setChildError(reason.message || "子页面暂时无法读取"); })
-      .finally(() => {
-        if (childRequestRef.current === controller) {
-          childRequestRef.current = null;
-          setChildOpening(false);
-        }
-      });
-  }, [childEndpoint, setPendingHeadingId, setTocStatus, slug]);
+    const child = childTrailRef.current.at(-1);
+    const endpoint = child ? childEndpoint : `${contentEndpoint}/${encodeURIComponent(slug)}`;
+    const payload = child ? {
+      slug, pageId: child.id, accessSignature: child.accessSignature,
+      trail: childTrailRef.current.slice(0, -1).map((page) => page.id),
+    } : undefined;
+    setTocStatus?.("loading");
+    void requestHeadings(endpoint, controller.signal, payload).then((items) => {
+      if (controller.signal.aborted) return;
+      if (child) updateChild(child.id, (page) => ({ ...page, headings: items, headingsPending: false }));
+      else {
+        setHeadings(items);
+        setHeadingsPending(false);
+      }
+    }).catch(() => {
+      if (!controller.signal.aborted) setTocStatus?.("error");
+    });
+    return () => controller.abort();
+  }, [activeId, childEndpoint, childOpening, contentEndpoint, directory, locked, needsDirectory, retryVersion, setTocHeadings, setTocStatus, slug, updateChild]);
 
-  const restoreChildPath = useCallback((pageIds: string[]) => {
+  const cancelChildNavigation = useCallback(() => {
     childRequestRef.current?.abort();
-    childHeadingRequestRef.current?.abort();
+    childRequestRef.current = null;
+    setPendingHeadingId?.("");
+    setChildOpening(false);
+    setChildContinuationLoading(false);
+    setChildContinuationError("");
+    setChildError("");
+  }, [setPendingHeadingId]);
+
+  const restoreChildPath = useCallback((pageIds: string[], push = false, accessSignature?: string) => {
+    cancelChildNavigation();
+    const current = childTrailRef.current;
+    let shared = 0;
+    while (shared < pageIds.length && current[shared]?.id === pageIds[shared]) shared++;
+    const restored = current.slice(0, shared);
+    const show = () => {
+      commitTrail(restored);
+      if (push) {
+        const url = new URL(window.location.href);
+        url.hash = "";
+        url.searchParams.delete("child");
+        const children = restored.map((item) => item.id);
+        for (const id of children) url.searchParams.append("child", id);
+        const readerRoot = url.pathname;
+        // Mark both sides of the local entry. Back to the root is still
+        // reader history, while a different route belongs to the app router.
+        if (window.history.state?.readerRoot !== readerRoot) {
+          window.history.replaceState({ ...window.history.state, readerRoot }, "");
+        }
+        window.history.pushState({ readerRoot, children }, "", url);
+      }
+    };
+    if (shared === pageIds.length) { show(); return; }
     const controller = new AbortController();
     childRequestRef.current = controller;
     setChildOpening(true);
-    setChildError("");
     void (async () => {
       try {
-        const restored: ChildPage[] = [];
-        childCursorsRef.current.clear();
-        for (let index = 0; index < pageIds.length; index++) {
-          const pageId = pageIds[index];
-          const child = await requestChildPage(childEndpoint, { slug, pageId, trail: pageIds.slice(0, index) }, controller.signal);
+        // The common prefix is already open. Request only missing ancestors.
+        for (let index = shared; index < pageIds.length; index++) {
+          const child = await requestChildPage(childEndpoint, {
+            slug, pageId: pageIds[index], trail: restored.map((page) => page.id),
+            accessSignature: index === pageIds.length - 1 ? accessSignature : undefined,
+          }, controller.signal);
+          if (controller.signal.aborted) return;
+          childCursorsRef.current.delete(child.id);
           restored.push(child);
         }
-        const active = restored.at(-1);
-        if (!active) return;
-        childIdRef.current = active.id;
-        childTrailRef.current = restored;
-        setChildTrail(restored);
-        setTocStatus?.("loading");
-        const fullHeadings = await requestChildHeadings(childEndpoint, { slug, pageId: active.id, accessSignature: active.accessSignature, trail: pageIds.slice(0, -1) }, controller.signal);
-        const completed = restored.map((item, index) => index === restored.length - 1 ? { ...item, headings: fullHeadings } : item);
-        childTrailRef.current = completed;
-        setChildTrail(completed);
-        setTocStatus?.("ready");
+        show();
       } catch (reason) {
-        if (reason instanceof Error && reason.name !== "AbortError") {
-          setChildError(reason.message || "子页面暂时无法读取");
-          setTocStatus?.("error");
-        }
+        if (!controller.signal.aborted) setChildError(reason instanceof Error ? reason.message : "子页面暂时无法读取");
       } finally {
         if (childRequestRef.current === controller) {
           childRequestRef.current = null;
@@ -436,7 +254,15 @@ export function ArticleClient({ slug, contentKind = "post", initialPost, initial
         }
       }
     })();
-  }, [childEndpoint, setTocStatus, slug]);
+  }, [cancelChildNavigation, childEndpoint, commitTrail, slug]);
+
+  const loadChild = useCallback<OpenChild>((pageId, accessSignature, updateHistory = true, authorizedTrail) => {
+    const trail = authorizedTrail || childTrailRef.current.map((item) => item.id);
+    const previous = trail.indexOf(pageId);
+    const path = previous >= 0 ? trail.slice(0, previous + 1) : [...trail, pageId];
+    restoreChildPath(path, updateHistory, accessSignature);
+    scrollToArticleStart();
+  }, [restoreChildPath]);
 
   const loadMoreChild = useCallback(() => {
     const currentChild = childTrailRef.current.at(-1);
@@ -445,126 +271,148 @@ export function ArticleClient({ slug, contentKind = "post", initialPost, initial
     childRequestRef.current = controller;
     setChildContinuationError("");
     setChildContinuationLoading(true);
-    requestChildPage(childEndpoint, { slug, pageId: currentChild.id, accessSignature: currentChild.accessSignature, trail: childTrailRef.current.map((item) => item.id), cursor: currentChild.nextCursor }, controller.signal)
-      .then((page) => {
-        recordContinuationCursor(childContinuationSet(childCursorsRef.current, currentChild.id), currentChild.nextCursor!, page.nextCursor);
-        setChildTrail((current) => {
-        const index = current.findIndex((item) => item.id === page.id);
-        if (index < 0) return current;
-        const next = [...current];
-        next[index] = { ...next[index], blocks: [...next[index].blocks, ...page.blocks], nextCursor: page.nextCursor, truncated: Boolean(next[index].truncated || page.truncated) };
-        childTrailRef.current = next;
-        return next;
-        });
-      })
-      .catch((reason) => { if (reason.name !== "AbortError") setChildContinuationError(reason.message || "后续内容暂时无法读取"); })
-      .finally(() => {
-        if (childRequestRef.current === controller) {
-          childRequestRef.current = null;
-          setChildContinuationLoading(false);
-        }
-      });
-  }, [childEndpoint, slug]);
+    requestChildPage(childEndpoint, {
+      slug, pageId: currentChild.id, accessSignature: currentChild.accessSignature,
+      trail: childTrailRef.current.slice(0, -1).map((item) => item.id), cursor: currentChild.nextCursor,
+    }, controller.signal).then((page) => {
+      if (controller.signal.aborted) return;
+      if (page.id !== currentChild.id) throw new Error("子页面内容已更新，请重新打开。");
+      recordContinuationCursor(childContinuationSet(childCursorsRef.current, currentChild.id), currentChild.nextCursor!, page.nextCursor);
+      updateChild(page.id, (child) => ({
+        ...child, blocks: [...child.blocks, ...page.blocks], nextCursor: page.nextCursor,
+        truncated: Boolean(child.truncated || page.truncated),
+      }));
+    }).catch((reason) => {
+      if (!controller.signal.aborted) setChildContinuationError(reason.message || "后续内容暂时无法读取");
+    }).finally(() => {
+      if (childRequestRef.current === controller) {
+        childRequestRef.current = null;
+        setChildContinuationLoading(false);
+      }
+    });
+  }, [childEndpoint, slug, updateChild]);
 
   const loadMoreContent = useCallback(() => {
-    if (!nextCursor || continuationLoading) return;
+    if (!nextCursor || rootRequestRef.current) return;
+    const controller = new AbortController();
+    rootRequestRef.current = controller;
     setContinuationError("");
     setContinuationLoading(true);
-    const separator = `${contentEndpoint}/${encodeURIComponent(slug)}`;
-    fetch(`${separator}?cursor=${encodeURIComponent(nextCursor)}`, { credentials: "same-origin", cache: "default" })
+    const endpoint = `${contentEndpoint}/${encodeURIComponent(slug)}?cursor=${encodeURIComponent(nextCursor)}`;
+    fetch(endpoint, { credentials: "same-origin", signal: controller.signal })
       .then(async (response) => {
         const data = await response.json();
-        if (!response.ok || data.locked) throw new Error(data.error || "后续内容暂时无法读取");
+        if (controller.signal.aborted) return;
+        if (!response.ok || data.locked || !Array.isArray(data.blocks)) throw new Error(data.error || "后续内容暂时无法读取");
         recordContinuationCursor(rootCursorsRef.current, nextCursor, data.nextCursor);
-        continuationLoadedRef.current = true;
-        setBlocks((current) => [...current, ...(data.blocks || [])]);
-        setRootCursor(data.nextCursor);
+        setBlocks((current) => [...current, ...data.blocks]);
+        setNextCursor(data.nextCursor);
         setTruncated((current) => Boolean(current || data.truncated));
       })
-      .catch((reason) => setContinuationError(reason.message || "后续内容暂时无法读取"))
-      .finally(() => setContinuationLoading(false));
-  }, [contentEndpoint, continuationLoading, nextCursor, setRootCursor, slug]);
-
-  const load = (password?: string) => {
-    setLoading(true); setError("");
-    setContinuationError("");
-    continuationLoadedRef.current = false;
-    rootCursorsRef.current.clear();
-    fetch(`${contentEndpoint}/${encodeURIComponent(slug)}`, password ? { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ password }) } : { credentials: "same-origin" })
-      .then(async (response) => {
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "文章读取失败");
-        if (password && !data.locked) {
-          const verification = await fetch(`/api/content/unlock-session?slug=${encodeURIComponent(slug)}&kind=${contentKind}`, { credentials: "same-origin", cache: "no-store" });
-          const verified = await verification.json();
-          if (!verification.ok || !verified.unlocked) throw new Error("安全会话未能建立，请允许本站 Cookie 后重试");
-          setPost(data.post); setLocked(Boolean(data.locked)); setBlocks(data.blocks || []); setHeadings(data.headings || []); setHeadingsPending(Boolean(data.headingsPending)); setHeadingsError(false); setRootCursor(data.nextCursor); setTruncated(Boolean(data.truncated));
-          return;
+      .catch((reason) => { if (!controller.signal.aborted) setContinuationError(reason.message || "后续内容暂时无法读取"); })
+      .finally(() => {
+        if (rootRequestRef.current === controller) {
+          rootRequestRef.current = null;
+          setContinuationLoading(false);
         }
-        setPost(data.post); setLocked(Boolean(data.locked)); setBlocks(data.blocks || []); setHeadings(data.headings || []); setHeadingsPending(Boolean(data.headingsPending)); setHeadingsError(false); setRootCursor(data.nextCursor); setTruncated(Boolean(data.truncated));
-      })
-      .catch((reason) => setError(reason.message || "文章暂时无法读取"))
-      .finally(() => setLoading(false));
+      });
+  }, [contentEndpoint, nextCursor, slug]);
+
+  // Only the latest click owns the scroll. Recheck the DOM after React commits
+  // each chunk, using exactly the same single-flight loaders as auto-prefetch.
+  useEffect(() => {
+    if (!pendingHeadingId || locked || childOpening) return;
+    const frame = window.requestAnimationFrame(() => {
+      const target = document.getElementById(pendingHeadingId);
+      if (target) {
+        for (let parent = target.parentElement; parent; parent = parent.parentElement) {
+          if (parent instanceof HTMLDetailsElement) parent.open = true;
+        }
+        const url = new URL(window.location.href);
+        url.hash = pendingHeadingId;
+        window.history.replaceState(window.history.state, "", url);
+        target.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "start" });
+        setPendingHeadingId?.("");
+        return;
+      }
+      if (activeChild ? childContinuationLoading : continuationLoading) return;
+      const failed = activeChild ? childContinuationError : continuationError;
+      if (!failed) {
+        if (activeChild?.nextCursor) { loadMoreChild(); return; }
+        if (!activeChild && nextCursor) { loadMoreContent(); return; }
+        setChildError("目录标题已更新，请重新打开这篇文章。");
+      }
+      setPendingHeadingId?.("");
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [activeChild, childContinuationError, childContinuationLoading, childOpening, continuationError, continuationLoading, loadMoreChild, loadMoreContent, locked, nextCursor, pendingHeadingId, setPendingHeadingId]);
+
+  // The initial document always comes from SSR. Only explicit retries and
+  // password submissions can replace it after hydration.
+  const load = async (password?: string) => {
+    if (rootRequestRef.current) return;
+    const controller = new AbortController();
+    rootRequestRef.current = controller;
+    const { signal } = controller;
+    setLoading(true);
+    setError("");
+    try {
+      const response = await fetch(`${contentEndpoint}/${encodeURIComponent(slug)}`, {
+        credentials: "same-origin", cache: "no-store", signal,
+        ...(password ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password }) } : {}),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data?.post) throw new Error(data?.error || "正文暂时无法读取，请重试。");
+      if (password && !data.locked) {
+        const verification = await fetch(`/api/content/unlock-session?slug=${encodeURIComponent(slug)}&kind=${contentKind}`, { credentials: "same-origin", cache: "no-store", signal });
+        const verified = await verification.json().catch(() => null);
+        if (!verification.ok || !verified?.unlocked) throw new Error("安全会话未能建立，请允许本站 Cookie 后重试");
+      }
+      if (signal.aborted) return;
+      rootCursorsRef.current.clear();
+      setContinuationError("");
+      setPost(data.post);
+      setLocked(Boolean(data.locked));
+      setBlocks(data.blocks || []);
+      setHeadings(data.headings || []);
+      setHeadingsPending(Boolean(data.headingsPending));
+      setNextCursor(data.nextCursor);
+      setTruncated(Boolean(data.truncated));
+    } catch (reason) {
+      if (!signal.aborted) setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : "正文暂时无法读取，请重试。");
+    } finally {
+      if (rootRequestRef.current === controller) {
+        rootRequestRef.current = null;
+        if (!signal.aborted) setLoading(false);
+      }
+    }
   };
 
   useEffect(() => {
-    // SSR already loaded this article. Periodic refreshes caused open tabs to
-    // repeatedly traverse Notion and could overwrite long-article state. The
-    // scheduled snapshot handles updates; navigation/reload is explicit.
-    if (initialFetched) return;
-    const controller = new AbortController();
-    fetch(`${contentEndpoint}/${encodeURIComponent(slug)}`, { signal: controller.signal, cache: "default", credentials: "same-origin" })
-      .then(async (response) => {
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "文章读取失败");
-        setPost(data.post);
-        setLocked(Boolean(data.locked));
-        if (!continuationLoadedRef.current) {
-          setBlocks(data.blocks || []);
-          setHeadings(data.headings || []);
-          setHeadingsPending(Boolean(data.headingsPending));
-          setRootCursor(data.nextCursor);
-        }
-        setTruncated((current) => continuationLoadedRef.current ? Boolean(current || data.truncated) : Boolean(data.truncated));
-        setError("");
-      })
-      .catch((reason) => {
-        if (reason instanceof Error && reason.name !== "AbortError") setError("文章暂时无法读取，请刷新页面重试。");
-      })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [contentEndpoint, initialFetched, setRootCursor, slug]);
-
-  useEffect(() => {
-    const syncChildFromUrl = () => {
-      const childIds = new URL(window.location.href).searchParams.getAll("child").filter(Boolean).slice(0, 8);
-      const pageId = childIds.at(-1) || "";
-      if (!pageId) { childIdRef.current = ""; childTrailRef.current = []; setChildTrail([]); setChildError(""); return; }
-      if (!locked && post && childIdRef.current !== pageId) {
-        const previous = childTrailRef.current.findIndex((item) => item.id === pageId);
-        if (previous >= 0) {
-          const next = childTrailRef.current.slice(0, previous + 1);
-          childTrailRef.current = next;
-          childIdRef.current = pageId;
-          setChildTrail(next);
-        } else if (childIds.length > 1) restoreChildPath(childIds);
-        else loadChild(pageId, undefined, false);
-      }
+    if (locked || !post) return;
+    const readerRoot = window.location.pathname;
+    const syncChildFromUrl = (event?: Event) => {
+      if (window.location.pathname !== readerRoot || (event && window.history.state?.readerRoot !== readerRoot)) return;
+      event?.preventDefault();
+      const ids = new URL(window.location.href).searchParams.getAll("child").filter(Boolean).slice(0, 8);
+      if (!event && !ids.length) return;
+      restoreChildPath(ids);
+      if (event && !window.location.hash) scrollToArticleStart();
     };
     syncChildFromUrl();
-    window.addEventListener("popstate", syncChildFromUrl);
-    return () => window.removeEventListener("popstate", syncChildFromUrl);
-  }, [locked, post, loadChild, restoreChildPath]);
+    window.addEventListener("blog:traverse", syncChildFromUrl);
+    return () => window.removeEventListener("blog:traverse", syncChildFromUrl);
+  }, [locked, post, restoreChildPath]);
 
   useEffect(() => () => {
+    rootRequestRef.current?.abort();
     childRequestRef.current?.abort();
-    childHeadingRequestRef.current?.abort();
   }, []);
 
   const isNewsPage = contentKind === "page" && /资讯|news|links/i.test(`${slug} ${post?.title || ""}`);
   const visibleBlocks = useMemo(() => isNewsPage ? withoutHiddenNotionBlocks(blocks) : blocks, [blocks, isNewsPage]);
   useEffect(() => {
-    if (!isNewsPage || siteConfig?.rssEnabled === false) return;
+    if (!isNewsPage || !post || locked || siteConfig?.rssEnabled === false) return;
     const controller = new AbortController();
     const loadingTimer = window.setTimeout(() => setFeedsLoading(true), 80);
     fetch(`/api/content/rss-feeds?slug=${encodeURIComponent(slug)}`, { signal: controller.signal })
@@ -573,41 +421,36 @@ export function ArticleClient({ slug, contentKind = "post", initialPost, initial
       .catch(() => { if (!controller.signal.aborted) setFeeds([]); })
       .finally(() => { window.clearTimeout(loadingTimer); if (!controller.signal.aborted) setFeedsLoading(false); });
     return () => { window.clearTimeout(loadingTimer); controller.abort(); };
-  }, [isNewsPage, siteConfig?.rssEnabled, slug]);
+  }, [isNewsPage, locked, post, siteConfig?.rssEnabled, slug]);
 
   const closeChild = () => {
-    pendingHeadingIdRef.current = "";
-    setPendingHeadingId?.("");
-    childRequestRef.current?.abort();
-    childHeadingRequestRef.current?.abort();
-    childRequestRef.current = null;
-    childHeadingRequestRef.current = null;
-    setChildOpening(false);
-    setChildTrail((current) => {
-      const next = current.slice(0, -1);
-      const url = new URL(window.location.href);
-      const previous = next.at(-1);
-      childIdRef.current = previous?.id || "";
-      childTrailRef.current = next;
-      url.searchParams.delete("child");
-      for (const item of next) url.searchParams.append("child", item.id);
-      window.history.replaceState(previous ? { children: next.map((item) => item.id) } : {}, "", url);
-      return next;
-    });
-    setChildError("");
-    setTocStatus?.("ready");
+    if (window.history.state?.readerRoot === window.location.pathname && window.history.state.children?.length === childTrailRef.current.length) {
+      window.history.back();
+      return;
+    }
+    cancelChildNavigation();
+    const next = childTrailRef.current.slice(0, -1);
+    commitTrail(next);
+    const url = new URL(window.location.href);
+    url.hash = "";
+    url.searchParams.delete("child");
+    const children = next.map((item) => item.id);
+    for (const id of children) url.searchParams.append("child", id);
+    window.history.replaceState({ ...window.history.state, readerRoot: url.pathname }, "", url);
     scrollToArticleStart();
   };
 
   if (loading && !post) return <p className="article-state">正在从 Notion 读取{contentKind === "page" ? "页面" : "文章"}…</p>;
-  if (!post) return <p className="article-state">{error || (contentKind === "page" ? "没有找到这个页面。" : "没有找到这篇文章。")}</p>;
+  if (!post) return <div className="article-state content-retry">
+    <p role="status">{error || (contentKind === "page" ? "没有找到这个页面。" : "没有找到这篇文章。")}</p>
+    {error ? <button type="button" onClick={() => void load()}>重试读取</button> : null}
+  </div>;
 
-  const activeChild = childTrail.at(-1);
   const isChildView = childOpening || Boolean(activeChild);
 
   return <>
     {!isChildView ? <header className="article-head">
-      <p className="eyebrow">{contentKind === "page" ? "LOUIS16S · PAGE" : `${post.category} · ${post.date}`}</p>
+      <p className="eyebrow">{contentKind === "page" ? `${siteConfig?.author.toUpperCase() || "NOTION"} · PAGE` : `${post.category} · ${post.date}`}</p>
       <div className="article-title-row">
         <h1>{contentKind === "page" && post.icon ? <span className="page-title-icon" aria-hidden>{post.icon}</span> : null}{post.title}</h1>
         {post.summary ? <p className="article-summary">{post.summary}</p> : null}
@@ -893,7 +736,16 @@ function Block({ block, onOpenChild, databaseContext, breadcrumb }: { block: Con
     case "audio": return block.url ? <figure className={`${className} notion-media notion-audio`}><audio src={block.url} controls preload="metadata">浏览器无法播放这段音频。</audio>{block.caption ? <figcaption>{block.caption}</figcaption> : null}</figure> : null;
     case "pdf": return block.url ? <figure className={`${className} notion-pdf`}><iframe src={block.url} title={block.caption || "PDF 文档"} loading="lazy" /><a href={block.url} target="_blank" rel="noreferrer">在新窗口打开 PDF<ArrowSquareOut aria-hidden size={15} /></a>{block.caption ? <figcaption>{block.caption}</figcaption> : null}</figure> : null;
     case "file": return block.url ? <a className="bookmark" href={block.url} target="_blank" rel="noreferrer"><span><strong>{block.caption || "下载附件"}</strong><small>{bookmarkSource(block.url)}</small></span><ArrowSquareOut aria-hidden size={16} /></a> : null;
-    case "child_page": return block.pageId ? <a className={`${className} notion-child-page`} href={`?child=${encodeURIComponent(block.pageId)}`} onClick={(event) => { event.preventDefault(); onOpenChild(block.pageId!, block.accessSignature); }}>{block.icon ? <span className="notion-child-page-icon" aria-hidden>{block.icon}</span> : null}<strong>{block.caption || "子页面"}</strong><CaretRight aria-hidden size={16} /></a> : null;
+    case "child_page": {
+      if (!block.pageId) return null;
+      const path = [...(databaseContext?.trail || []), block.pageId];
+      const query = new URLSearchParams(path.map((id) => ["child", id]));
+      return <a className={`${className} notion-child-page`} href={`?${query}`} onClick={(event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        onOpenChild(block.pageId!, block.accessSignature);
+      }}>{block.icon ? <span className="notion-child-page-icon" aria-hidden>{block.icon}</span> : null}<strong>{block.caption || "子页面"}</strong><CaretRight aria-hidden size={16} /></a>;
+    }
     case "child_database": return block.databaseId && databaseContext ? <ChildDatabaseBlock block={block} context={databaseContext} onOpenChild={onOpenChild} /> : null;
     case "equation": return <EquationBlock expression={block.caption || ""} />;
     case "table": return <div className="notion-table" role="table">{children}</div>;

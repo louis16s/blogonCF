@@ -8,12 +8,17 @@ type DisclosureOptions = {
   defaultOpen?: boolean;
 };
 
+function browserStorage() {
+  // Some privacy modes throw when accessing the property itself.
+  try { return window.localStorage; } catch { return null; }
+}
+
 export function usePersistedDisclosure({ key, defaultOpen = true }: DisclosureOptions) {
   const [open, setOpen] = useState(defaultOpen);
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
-      setOpen(readDisclosureState(window.localStorage, key, defaultOpen));
+      setOpen(readDisclosureState(browserStorage(), key, defaultOpen));
     });
     return () => window.cancelAnimationFrame(frame);
   }, [defaultOpen, key]);
@@ -21,7 +26,7 @@ export function usePersistedDisclosure({ key, defaultOpen = true }: DisclosureOp
   const onToggle = useCallback((event: SyntheticEvent<HTMLDetailsElement>) => {
     const nextOpen = event.currentTarget.open;
     setOpen(nextOpen);
-    writeDisclosureState(window.localStorage, key, nextOpen);
+    writeDisclosureState(browserStorage(), key, nextOpen);
   }, [key]);
 
   return { open, onToggle };

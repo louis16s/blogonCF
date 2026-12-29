@@ -6,6 +6,14 @@ import { DEFAULT_SITE_CONFIG, type SiteConfig } from "./data/types";
 import { siteThemeVariables } from "../shared/site-config";
 import "./globals.css";
 
+// Vinext starts a document request for every history traversal. Register
+// first, so a mounted reader or modal can handle its own local entries.
+const LOCAL_HISTORY_SCRIPT = `window.addEventListener("popstate", event => {
+  if (!window.dispatchEvent(new Event("blog:traverse", { cancelable: true }))) {
+    event.stopImmediatePropagation();
+  }
+});`;
+
 function metadataBase(value: string | null): URL {
   try { return new URL(value || "https://530555.xyz"); }
   catch { return new URL("https://530555.xyz"); }
@@ -51,7 +59,10 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
       style={siteThemeVariables(config) as CSSProperties}
       suppressHydrationWarning
     >
-      <head><script dangerouslySetInnerHTML={{ __html: THEME_BOOTSTRAP_SCRIPT }} /></head>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_BOOTSTRAP_SCRIPT }} />
+        <script dangerouslySetInnerHTML={{ __html: LOCAL_HISTORY_SCRIPT }} />
+      </head>
       <body>{children}</body>
     </html>
   );
