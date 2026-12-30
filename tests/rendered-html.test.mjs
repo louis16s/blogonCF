@@ -17,6 +17,14 @@ async function loadWorker() {
 const assets = { fetch: async () => new Response("Not found", { status: 404 }) };
 const context = { waitUntil() {}, passThroughOnException() {} };
 
+function assertDocumentTitle(html, expected) {
+  // Streamed text and React's initial HTML can spell the same apostrophe
+  // differently. Keep the entire title and its uniqueness under test.
+  const titles = Array.from(html.matchAll(/<title>([^<]*)<\/title>/gi),
+    ([, value]) => value.replace(/&(?:apos|#39|#x27);/gi, "'"));
+  assert.deepEqual(titles, [expected]);
+}
+
 function createRateLimitDb() {
   const rows = new Map();
   return {
@@ -49,7 +57,7 @@ test("server-renders a safe loading state without stale Notion content", async (
   const response = await worker.fetch(new Request("http://localhost/", { headers: { accept: "text/html" } }), { ASSETS: assets }, context);
   assert.equal(response.status, 200);
   const html = await response.text();
-  assert.match(html, /<title>louis16s&#x27; blog<\/title>/);
+  assertDocumentTitle(html, "louis16s' blog");
   assert.doesNotMatch(html, /blog 复活啦/, "a missing Notice must not invent an announcement");
   assert.match(html, /请先配置 Notion 内容源/);
   assert.match(html, /prefers-reduced-motion/);
@@ -613,13 +621,29 @@ test("article raw HTML contains live title, summary, and public Notion content",
     assert.match(response.headers.get("content-security-policy"), /https:\/\/cloudflareinsights\.com/);
     assert.equal(response.headers.get("x-content-type-options"), "nosniff");
     assert.equal(response.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
-    assert.match(html, /<title>2026槟城 · louis16s&#x27; blog<\/title>/);
+    assertDocumentTitle(html, "2026槟城 · louis16s' blog");
     assert.match(html, /<meta name="description" content="南洋旧梦"/);
     assert.match(html, /<h1>2026槟城<\/h1>/);
     assert.match(html, /服务端正文内容/);
     assert.doesNotMatch(html, /正在从 Notion 读取文章/);
     assert.doesNotMatch(html, /site-intro|网站开场动画|rangefinder-intro/, "article routes must not render the homepage intro");
   } finally { globalThis.fetch = originalFetch; }
+});
+
+test("browsers and link previews get the title, icon and sharing metadata in the initial head", async () => {
+  const worker = await loadWorker();
+  for (const agent of ["Mozilla/5.0", "Twitterbot/1.0"]) {
+    const request = new Request("http://localhost/", { headers: { accept: "text/html", "user-agent": agent } });
+    const response = await worker.fetch(request, { ASSETS: assets }, context);
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    const head = html.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i)?.[1];
+    assert.ok(head, agent);
+    assertDocumentTitle(head, "louis16s' blog");
+    assert.match(head, /<link [^>]*rel="icon"[^>]*href="(?:http:\/\/localhost)?\/favicon\.svg"/);
+    assert.match(head, /<meta [^>]*property="og:title"/);
+    assert.match(head, /<link [^>]*rel="canonical"[^>]*href="http:\/\/localhost\/?"/);
+  }
 });
 
 test("Vinext RSC data routes resolve the underlying article slug", async () => {
@@ -703,7 +727,7 @@ test("about and other Published Notion pages render inside the site shell", asyn
     const response = await worker.fetch(new Request("http://localhost/about", { headers: { accept: "text/html" } }), env, context);
     assert.equal(response.status, 200);
     const html = await response.text();
-    assert.match(html, /<title>关于我 · louis16s&#x27; blog<\/title>/);
+    assertDocumentTitle(html, "关于我 · louis16s' blog");
     assert.match(html, /LOUIS16S · PAGE/);
     assert.match(html, /关于 louis16s/);
     assert.match(html, /这是本站渲染的关于我正文。/);
@@ -762,7 +786,7 @@ test("locked article raw HTML renders only its password gate", async () => {
   try {
     const response = await worker.fetch(new Request("http://localhost/blog/private", { headers: { accept: "text/html" } }), { ASSETS: assets, NOTION_TOKEN: "test-token", NOTION_DATA_SOURCE_ID: "source-id" }, context);
     const html = await response.text();
-    assert.match(html, /<title>私密文章 · louis16s&#x27; blog<\/title>/);
+    assertDocumentTitle(html, "私密文章 · louis16s' blog");
     assert.match(html, /这篇文章需要密码/);
     assert.doesNotMatch(html, /绝密正文不得泄露/);
     assert.equal(calls, 1, "locked SSR must not fetch block children");

@@ -14,20 +14,24 @@ function browserStorage() {
 }
 
 export function usePersistedDisclosure({ key, defaultOpen = true }: DisclosureOptions) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [preference, setPreference] = useState<boolean | null>(null);
+  const open = preference ?? defaultOpen;
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
-      setOpen(readDisclosureState(browserStorage(), key, defaultOpen));
+      setPreference(readDisclosureState(browserStorage(), key, null));
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [defaultOpen, key]);
+  }, [key]);
 
   const onToggle = useCallback((event: SyntheticEvent<HTMLDetailsElement>) => {
     const nextOpen = event.currentTarget.open;
-    setOpen(nextOpen);
+    // Updating the open attribute when headings arrive also fires toggle.
+    // Only an actual change from the rendered state is a reader preference.
+    if (nextOpen === open) return;
+    setPreference(nextOpen);
     writeDisclosureState(browserStorage(), key, nextOpen);
-  }, [key]);
+  }, [key, open]);
 
   return { open, onToggle };
 }
