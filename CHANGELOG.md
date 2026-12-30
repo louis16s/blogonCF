@@ -2,6 +2,12 @@
 
 All notable changes to blogonCF are documented here. Versions follow Semantic Versioning.
 
+## [1.2.14] - 2026-12-30
+
+- Reuse small versioned tab and tool icons on warm document renders. Keep the first render independent of image downloads.
+- Share identical in-flight Notion reads and stop optional child metadata lookups on throttling.
+- Keep the original first article chunk and batch more text on fast continuations. Preserve per-request authorization and the original limits for heavy content.
+
 ## [1.2.13] - 2026-12-30
 
 - Preserve the upstream cooldown when reading a child page's body or outline fails after its parent has been checked. The reader can now resume without resubmitting a password.

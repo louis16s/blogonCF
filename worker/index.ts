@@ -69,6 +69,7 @@ const headingBatches = new Map<string, Promise<{ complete: boolean; headings: He
 const configRowsCache = new Map<string, { expiresAt: number; rows?: NotionConfigPage[]; pending?: Promise<NotionConfigPage[]> }>();
 const publicResponseLoads = new Map<string, Promise<Response>>();
 const pendingLookups = new Map<string, Promise<any>>();
+const smallPublicIcons = new Map<string, { data: string; until: number }>();
 
 type WordCloudPayload = { words: ReturnType<typeof buildWordCloud>; cities: ReturnType<ReturnType<typeof createCityCollector>["getCities"]>; sourceCount: number; partial: boolean; source: "d1" | "notion" };
 type SearchDocument = ReturnType<typeof toPost> & { body: string; searchBody: string };
@@ -164,6 +165,7 @@ const worker = {
     if (request.method === "GET" && (isPost || url.pathname === "/about" || url.pathname.startsWith("/page/"))) {
       const slug = url.pathname === "/about" ? "about" : renderRouteSlug(url.pathname.slice(isPost ? "/blog/".length : "/page/".length));
       const payload = await articlePayloadForRender(env, slug, request, ctx, isPost ? "post" : "page");
+      applyWarmIcons(payload, env, request);
       const key = storeArticlePayload(payload);
       const headers = new Headers(request.headers);
       headers.set("x-blog-article-context", key);
@@ -181,6 +183,7 @@ const worker = {
     }
     if (request.method === "GET" && url.pathname === "/") {
       const payload = await homePayloadForRender(env, request, ctx);
+      applyWarmIcons(payload, env, request);
       const key = storeHomePayload(payload);
       const headers = new Headers(request.headers);
       headers.set("x-blog-home-context", key);
@@ -238,7 +241,7 @@ async function refreshContentIndex(env: Env, forceFullReconciliation = false): P
       queryPublishedPosts: () => queryPosts(env, undefined, 100, sourceId),
       queryChangedPages: (editedAfter) => queryChangedContentPages(env, sourceId, editedAfter),
       queryPage: async (id) => {
-        const page = await notionFetch(env, `/pages/${id}`).catch((reason) => {
+        const page = await notionObject(env, `/pages/${id}`).catch((reason) => {
           if (reason instanceof Error && reason.message.startsWith("Notion 404:")) return null;
           throw reason;
         });
@@ -285,17 +288,24 @@ async function refreshExternalFeeds(env: Env): Promise<void> {
 }
 
 async function notionSiteIcon(env: Env, request: Request): Promise<Response> {
-  if (!env.NOTION_TOKEN) return fetchStaticAsset(env, "/favicon.svg", request.url);
+  const fallback = async () => {
+    const icon = await fetchStaticAsset(env, "/favicon.svg", request.url);
+    const headers = new Headers(icon.headers);
+    headers.set("cache-control", "no-store");
+    return new Response(icon.body, { status: icon.status, headers });
+  };
+  if (!env.NOTION_TOKEN) return fallback();
   try {
     const rows = await queryConfigRows(env);
-    const fileResponse = await notionConfigImageByKey(env, "FAVICON_URL", rows);
+    const fileResponse = await notionConfigImageByKey(env, "FAVICON_URL", new URL(request.url), rows);
     if (fileResponse?.ok) return fileResponse;
     const config = toPublicSiteConfig(rows);
-    if (!config.favicon || config.favicon === "/favicon.svg") return fetchStaticAsset(env, "/favicon.svg", request.url);
+    if (!config.favicon || config.favicon === "/favicon.svg") return fallback();
     const target = new URL(config.favicon, request.url);
+    if (target.origin === new URL(request.url).origin && target.pathname === "/favicon.ico") return fallback();
     if (target.origin === new URL(request.url).origin) return fetchStaticAsset(env, `${target.pathname}${target.search}`, request.url);
     return new Response(null, { status: 302, headers: { location: target.href, "cache-control": "public, max-age=300", "x-content-type-options": "nosniff" } });
-  } catch { return fetchStaticAsset(env, "/favicon.svg", request.url); }
+  } catch { return fallback(); }
 }
 
 function fetchStaticAsset(env: Env, path: string, requestUrl: string): Promise<Response> {
@@ -308,22 +318,29 @@ async function notionConfigImage(env: Env, requestUrl: URL): Promise<Response> {
   const key = decodeRouteSegment(requestUrl.pathname.slice("/_notion/config-image/".length)).toLocaleUpperCase();
   if (!CONFIG_IMAGE_KEYS.has(key)) return error(404, "Config image not found");
   try {
-    return await notionConfigImageByKey(env, key) || error(404, "Config image not found");
+    return await notionConfigImageByKey(env, key, requestUrl) || error(404, "Config image not found");
   } catch (reason) { return notionError(reason); }
 }
 
-async function notionConfigImageByKey(env: Env, key: string, rows?: NotionConfigPage[]): Promise<Response | null> {
+async function notionConfigImageByKey(env: Env, key: string, requestUrl: URL, rows?: NotionConfigPage[]): Promise<Response | null> {
   const page = (rows || await queryConfigRows(env)).find((row) => row.properties?.["启用"]?.checkbox === true && configPageKey(row) === key);
   const rawUrl = configPageFileUrl(page);
   if (!rawUrl) return null;
-  return fetchNotionPublicImage(rawUrl);
+  const image = await fetchNotionPublicImage(rawUrl);
+  // Two isolates can briefly disagree about the most recent config edit.
+  // Serve the image but never pin it under another revision's URL.
+  const revision = requestUrl.searchParams.get("v");
+  if (image?.ok && revision && revision !== Date.parse(page?.last_edited_time || "").toString(36)) {
+    image.headers.set("cache-control", "no-store");
+  }
+  return image;
 }
 
 async function notionArticleIcon(env: Env, url: URL): Promise<Response> {
   const id = normalizeNotionId(url.pathname.slice("/_notion/article-icon/".length));
   if (!id || !env.NOTION_TOKEN) return error(404, "Icon not found");
   try {
-    const [page, source] = await Promise.all([notionFetch(env, `/pages/${id}`), resolveContentDataSourceId(env)]);
+    const [page, source] = await Promise.all([notionObject(env, `/pages/${id}`), resolveContentDataSourceId(env)]);
     const parent = normalizeNotionId(page.parent?.data_source_id);
     if (!parent || parent !== normalizeNotionId(source) || normalizeNotionId(page.id) !== id ||
         page.archived || page.in_trash || !isPublishedContentPage(page) || page.icon?.type !== "file") {
@@ -369,6 +386,7 @@ async function fetchNotionPublicImage(rawUrl: string): Promise<Response | null> 
   if (!bytes) return error(413, "Config image is too large");
   return new Response(bytes, { headers: {
     "content-type": contentType,
+    "content-length": String(bytes.byteLength),
     "cache-control": "public, max-age=300, stale-while-revalidate=86400",
     "x-content-type-options": "nosniff",
     "content-security-policy": "default-src 'none'; sandbox",
@@ -404,8 +422,8 @@ async function readLimitedBytes(body: ReadableStream<Uint8Array>, limit: number)
 
 // Only concurrent reads of the same Notion object can share parsed metadata.
 // Each request still checks versions, ancestry, publication and its own session.
-function mediaObject(env: Env, path: string) {
-  return pendingLookup(JSON.stringify(["media", env.NOTION_TOKEN, path]), () => notionFetch(env, path));
+function notionObject(env: Env, path: string) {
+  return pendingLookup(JSON.stringify(["get", env.NOTION_TOKEN, path]), () => notionFetch(env, path));
 }
 
 async function blockBelongsToPage(env: Env, block: any, ownerPageId: string): Promise<boolean> {
@@ -415,7 +433,7 @@ async function blockBelongsToPage(env: Env, block: any, ownerPageId: string): Pr
     if (pageParentId) return pageParentId === ownerPageId;
     const blockParentId = normalizeNotionId(parent?.block_id);
     if (!blockParentId) return false;
-    const parentBlock = await mediaObject(env, `/blocks/${blockParentId}`);
+    const parentBlock = await notionObject(env, `/blocks/${blockParentId}`);
     if (parentBlock?.archived || parentBlock?.in_trash) return false;
     parent = parentBlock.parent;
   }
@@ -481,9 +499,9 @@ async function notionMedia(request: Request, env: Env, retry = true): Promise<Re
   if (!await verifyMediaAccessSignature(env.NOTION_TOKEN, rootPageId, ownerPageId, blockId, rootVersion, ownerVersion, expiresAt, privateSlug, suppliedSignature)) return error(403, "Media URL is not authorized");
   try {
     const [rootPage, ownerPage, block] = await Promise.all([
-      mediaObject(env, `/pages/${rootPageId}`),
-      ownerPageId === rootPageId ? Promise.resolve(null) : mediaObject(env, `/pages/${ownerPageId}`),
-      mediaObject(env, `/blocks/${blockId}`),
+      notionObject(env, `/pages/${rootPageId}`),
+      ownerPageId === rootPageId ? Promise.resolve(null) : notionObject(env, `/pages/${ownerPageId}`),
+      notionObject(env, `/blocks/${blockId}`),
     ]);
     const resolvedOwner = ownerPage || rootPage;
     if (rootPage?.object !== "page" || rootPage.archived || rootPage.in_trash || rootPage.last_edited_time !== rootVersion) return error(404, "Media parent is no longer available");
@@ -493,7 +511,7 @@ async function notionMedia(request: Request, env: Env, retry = true): Promise<Re
     } else if (plain(rootPage.properties?.password)) return error(403, "Media parent requires an unlock session");
     if (resolvedOwner?.object !== "page" || resolvedOwner.archived || resolvedOwner.in_trash || resolvedOwner.last_edited_time !== ownerVersion) return error(404, "Media owner is no longer available");
     if (ownerPageId !== rootPageId) {
-      const descendant = await descendantPage(env, ownerPageId, rootPageId);
+      const descendant = await descendantPage(env, ownerPageId, rootPageId, resolvedOwner);
       if (!descendant && !isPublishedContentPage(resolvedOwner)) return error(403, "Media owner is not authorized");
     }
     if (block?.object !== "block" || block.archived || block.in_trash || !["image", "video", "audio", "pdf", "file"].includes(block.type)) return error(404, "Media block not found");
@@ -815,21 +833,69 @@ async function coalescedResponse(key: string, load: () => Promise<Response>): Pr
   return (await pending).clone();
 }
 
-async function cachedConfigAsset(request: Request, env: Env, ctx: ExecutionContext, load: () => Promise<Response>): Promise<Response> {
-  const cache = defaultWorkerCache();
-  const keyUrl = new URL(request.url);
+function publicAssetKey(url: string, env: Env): string {
+  const keyUrl = new URL(url);
   const revision = keyUrl.searchParams.get("v") || "";
   keyUrl.search = "";
   keyUrl.searchParams.set("schema", "1");
   keyUrl.searchParams.set("config", env.NOTION_CONFIG_DATA_SOURCE_ID || DEFAULT_CONFIG_DATA_SOURCE_ID);
+  keyUrl.searchParams.set("data", env.NOTION_DATA_SOURCE_ID || DEFAULT_DATA_SOURCE_ID);
   if (/^[a-z0-9]{1,16}$/i.test(revision)) keyUrl.searchParams.set("v", revision);
-  const key = new Request(keyUrl.toString(), { method: "GET" });
-  const cached = await cache?.match(key).catch(() => undefined);
-  if (cached) return cached;
+  return keyUrl.href;
+}
 
-  const response = await load();
-  if (cache && response.ok && response.headers.get("content-type")?.toLocaleLowerCase().startsWith("image/")) {
+// Chromium can ask for the tab icon on every history change. Learn small,
+// versioned public icons from normal image responses, never on the SSR path.
+function rememberSmallIcon(request: Request, key: string, response: Response, ctx: ExecutionContext) {
+  const url = new URL(request.url);
+  if (!/^[a-z0-9]{1,16}$/i.test(url.searchParams.get("v") || "")) return;
+  const limit = url.pathname === "/favicon.ico" ? 2048 : url.pathname.startsWith("/_notion/link-icon/") ? 512 : 0;
+  const length = Number(response.headers.get("content-length"));
+  const type = response.headers.get("content-type")?.split(";")[0];
+  if (!limit || !response.ok || !response.body || !length || length > limit ||
+      !type || !/^image\/(?:png|jpeg|webp|gif|x-icon|vnd\.microsoft\.icon|svg\+xml)$/.test(type)) return;
+  const clone = response.clone();
+  ctx.waitUntil(clone.arrayBuffer().then(bytes => {
+    if (!bytes.byteLength || bytes.byteLength > limit) return;
+    const data = "data:" + type + ";base64," + btoa(String.fromCharCode(...new Uint8Array(bytes)));
+    setBoundedMap(smallPublicIcons, key, { data, until: Date.now() + CONFIG_ROWS_CACHE_TTL_MS }, 32);
+  }).catch(() => undefined));
+}
+
+function applyWarmIcons(payload: HomePayload | ArticlePayload, env: Env, request: Request) {
+  const lookup = (path: string) => {
+    const icon = smallPublicIcons.get(publicAssetKey(new URL(path, request.url).href, env));
+    return icon && icon.until > Date.now() ? icon.data : undefined;
+  };
+  const config = payload.config;
+  if (config?.favicon.startsWith("/favicon.ico?v=")) {
+    const favicon = lookup(config.favicon);
+    if (favicon) payload.config = { ...config, favicon };
+  }
+  // Copy links, since the public bootstrap and its JSON API must retain URLs.
+  if (payload.links) payload.links = payload.links.map(link => {
+    const iconImage = link.iconImage?.startsWith("/_notion/link-icon/") && lookup(link.iconImage);
+    return iconImage ? { ...link, iconImage } : link;
+  });
+}
+
+async function cachedConfigAsset(request: Request, env: Env, ctx: ExecutionContext, load: () => Promise<Response>): Promise<Response> {
+  const cache = defaultWorkerCache();
+  const key = new Request(publicAssetKey(request.url, env));
+  const cached = await cache?.match(key).catch(() => undefined);
+  const response = cached || await coalescedResponse(`image:${env.NOTION_TOKEN}:${key.url}`, load);
+  if (!response.ok || response.headers.get("cache-control") === "no-store" ||
+      !response.headers.get("content-type")?.toLowerCase().startsWith("image/")) return response;
+  if (!cached && cache) {
     ctx.waitUntil(cache.put(key, response.clone()).catch(() => undefined));
+  }
+  rememberSmallIcon(request, key.url, response, ctx);
+  const url = new URL(request.url);
+  if ((url.pathname === "/favicon.ico" || url.pathname.startsWith("/_notion/config-image/")) &&
+      /^[a-z0-9]{1,16}$/i.test(url.searchParams.get("v") || "")) {
+    const headers = new Headers(response.headers);
+    headers.set("cache-control", "public, max-age=86400, immutable");
+    return new Response(response.body, { status: response.status, headers });
   }
   return response;
 }
@@ -1277,7 +1343,7 @@ async function buildHeadingBatch(env: Env, pageId: string, version: string): Pro
     if (task.depth > MAX_BLOCK_DEPTH) continue;
     const query = new URLSearchParams({ page_size: "100" });
     if (task.cursor) query.set("start_cursor", task.cursor);
-    const payload = await notionFetch(env, `/blocks/${task.parentId}/children?${query}`);
+    const payload = await notionObject(env, `/blocks/${task.parentId}/children?${query}`);
     notionRequests += 1;
     const nextTasks: HeadingIndexTask[] = [];
     for (const raw of payload.results || []) {
@@ -1554,10 +1620,10 @@ async function queryContentRows(env: Env, sourceId: string, query: Record<string
   const seenCursors = new Set<string>();
   let cursor: string | undefined;
   do {
-    const payload = await notionFetch(env, `/data_sources/${sourceId}/query`, {
-      method: "POST",
-      body: JSON.stringify({ ...query, ...(cursor ? { start_cursor: cursor } : {}) }),
-    });
+    const path = `/data_sources/${sourceId}/query`;
+    const body = JSON.stringify({ ...query, ...(cursor ? { start_cursor: cursor } : {}) });
+    const payload = await pendingLookup(JSON.stringify(["query", env.NOTION_TOKEN, path, body]),
+      () => notionFetch(env, path, { method: "POST", body }));
     results.push(...payload.results);
     cursor = !firstPageOnly && payload.has_more ? payload.next_cursor : undefined;
     if (cursor) {
@@ -1703,18 +1769,32 @@ async function getBlockChildrenChunk(env: Env, id: string, budget: BlockReadStat
     return { blocks: [] as any[], nextCursor: undefined as string | undefined };
   }
   const blocks: any[] = [];
+  // Keep the first paint unchanged. On a fast connection a continuation can
+  // carry two batches of plain text, saving a round trip and a new auth check.
+  const started = Date.now();
+  let compact = Boolean(startCursor) && depth === 0 && limit === CONTENT_CHUNK_BLOCKS;
+  let characters = 0;
   let cursor = startCursor || undefined;
   const seenCursors = new Set<string>();
   do {
     if (cursor) seenCursors.add(cursor);
     const query = new URLSearchParams({ page_size: "100" });
     if (cursor) query.set("start_cursor", cursor);
-    const payload = await notionFetch(env, `/blocks/${id}/children?${query}`);
+    const payload = await notionObject(env, `/blocks/${id}/children?${query}`);
     for (const raw of payload.results || []) {
       if (budget.remaining-- <= 0) { budget.truncated = true; break; }
       const block = normalizeBlock(raw);
       if (!block) continue;
       const hasInlineChildren = raw.has_children && raw.type !== "child_page" && raw.type !== "child_database";
+      if (compact) {
+        if (hasInlineChildren || !/^(paragraph|heading_[123]|bulleted_list_item|numbered_list_item|divider)$/.test(block.type)) compact = false;
+        else {
+          for (const part of block.richText || []) {
+            characters += part.text?.length || 0;
+            if (part.href || characters > 48_000) { compact = false; break; }
+          }
+        }
+      }
       if (hasInlineChildren) block.children = await getBlockChildren(env, raw.id, budget, depth + 1);
       blocks.push(block);
     }
@@ -1723,7 +1803,8 @@ async function getBlockChildrenChunk(env: Env, id: string, budget: BlockReadStat
       : undefined;
     if (nextCursor && seenCursors.has(nextCursor)) throw new Error("Repeated Notion block pagination cursor");
     if (payload.has_more && !nextCursor) budget.truncated = true;
-    if (!nextCursor || blocks.length >= limit) return { blocks, nextCursor };
+    const extend = compact && blocks.length >= limit && Date.now() - started < 1800;
+    if (!nextCursor || blocks.length >= (extend ? limit * 2 : limit)) return { blocks, nextCursor };
     cursor = nextCursor;
   } while (cursor);
   return { blocks, nextCursor: undefined as string | undefined };
@@ -1976,7 +2057,7 @@ async function authorizedChildPage(env: Env, rootPage: any, path: string[]): Pro
 
 async function linkedDatabaseMember(env: Env, pageId: string, blocks: any[]): Promise<any | null> {
   if (!blocks.some((block) => block.databaseId || (block.children?.length && referencesAnyDatabase(block.children)))) return null;
-  const page = await notionFetch(env, `/pages/${pageId}`);
+  const page = await notionObject(env, `/pages/${pageId}`);
   if (page.archived || page.in_trash) return null;
   let databaseId = normalizeNotionId(page.parent?.database_id);
   const sourceId = normalizeNotionId(page.parent?.data_source_id);
@@ -2050,26 +2131,26 @@ function notionPageIdFromUrl(value: unknown): string {
   } catch { return ""; }
 }
 
-async function descendantPage(env: Env, childId: string, ancestorId: string): Promise<any | null> {
-  const targetPage = await notionFetch(env, `/pages/${childId}`).catch((reason) => {
+async function descendantPage(env: Env, childId: string, ancestorId: string, verifiedPage?: any): Promise<any | null> {
+  const targetPage = verifiedPage || await notionObject(env, `/pages/${childId}`).catch((reason) => {
     if (reason instanceof Error && reason.message.includes("Notion 404")) return null;
     throw reason;
   });
-  if (!targetPage) return null;
+  if (!targetPage || (verifiedPage && normalizeNotionId(targetPage.id) !== childId)) return null;
   if (targetPage?.archived || targetPage?.in_trash) return null;
   let parent = targetPage.parent;
   for (let depth = 0; depth < 20; depth++) {
     const pageParentId = normalizeNotionId(parent?.page_id);
     if (pageParentId) {
       if (pageParentId === ancestorId) return targetPage;
-      const page = await notionFetch(env, `/pages/${pageParentId}`);
+      const page = await notionObject(env, `/pages/${pageParentId}`);
       if (page?.archived || page?.in_trash) return null;
       parent = page.parent;
       continue;
     }
     const blockParentId = normalizeNotionId(parent?.block_id);
     if (blockParentId) {
-      const block = await notionFetch(env, `/blocks/${blockParentId}`);
+      const block = await notionObject(env, `/blocks/${blockParentId}`);
       if (block?.archived || block?.in_trash) return null;
       parent = block.parent;
       continue;
