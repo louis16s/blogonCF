@@ -2,7 +2,7 @@
 
 All notable changes to blogonCF are documented here. Versions follow Semantic Versioning.
 
-## [Unreleased]
+## [1.2.15] - 2026-12-30
 
 - Require Node.js 22.19.0 or later for the updated Cloudflare development tools.
 - Send titles, favicons and link previews in the initial document head with Vinext 0.2.
