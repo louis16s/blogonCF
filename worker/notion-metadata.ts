@@ -1,7 +1,7 @@
 /** Batched page metadata reads for child-page titles and emoji. */
 /* eslint-disable @typescript-eslint/no-explicit-any -- Raw pages stay inside the Notion gateway. */
 
-import { normalizeNotionCursor, normalizeNotionId, notionFetch, type NotionEnvironment } from "./notion-client";
+import { normalizeNotionCursor, normalizeNotionId, NotionBackoffError, notionFetch, type NotionEnvironment } from "./notion-client";
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 500;
@@ -21,14 +21,23 @@ export async function readNotionPageMetadata(env: NotionEnvironment, pageIds: st
     else missing.push(pageId);
   }
 
-  if (missing.length >= 3) await fillFromSearch(env, new Set(missing), result);
+  // Optional titles and emoji must not fan out into one request per page
+  // when Notion has already instructed the caller to back off.
+  let throttled = false;
+  if (missing.length >= 3) {
+    try { await fillFromSearch(env, new Set(missing), result); }
+    catch (reason) { throttled = reason instanceof NotionBackoffError; }
+  }
   const unresolved = missing.filter((pageId) => !result.has(pageId));
   await mapWithConcurrency(unresolved, 2, async (pageId) => {
+    if (throttled) { result.set(pageId, null); return; }
     try {
       const page = await notionFetch(env, `/pages/${pageId}`);
       result.set(pageId, page.object === "page" && normalizeNotionId(page.id) === pageId ? page : null);
+    } catch (reason) {
+      if (reason instanceof NotionBackoffError) throttled = true;
+      result.set(pageId, null);
     }
-    catch { result.set(pageId, null); }
   });
 
   for (const pageId of missing) {
@@ -49,8 +58,7 @@ async function fillFromSearch(env: NotionEnvironment, wanted: Set<string>, resul
         page_size: 100,
         ...(cursor ? { start_cursor: cursor } : {}),
       }),
-    }).catch(() => null);
-    if (!payload) return;
+    });
     for (const item of payload.results) {
       if (item?.object !== "page") continue;
       const pageId = normalizeNotionId(item?.id);

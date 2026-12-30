@@ -23,8 +23,18 @@ test("replication uses one package manager and exposes a guided Cloudflare setup
   assert.match(wranglerSource, /"cache": \{ "enabled": false \}/, "built-in caching must not meter free assets");
   await assert.rejects(access(new URL("package-lock.json", root)));
 
-  assert.match(readme, /deploy\.workers\.cloudflare\.com\/\?url=https%3A%2F%2Fgithub\.com%2Flouis16s%2FblogonCF\.git/);
-  assert.match(readme, /pnpm create cloudflare@latest my-blog --template github:louis16s\/blogonCF --template-mode tar/);
+  const deployLink = readme.match(/\((https:\/\/deploy\.workers\.cloudflare\.com\/\?url=[^)]+)\)/)?.[1];
+  assert.ok(deployLink, "provide a Deploy to Cloudflare button");
+  assert.equal(new URL(deployLink).searchParams.get("url"), manifest.repository.url);
+  assert.ok(readme.includes(manifest.repository.url), "offer a direct clone of this repository");
+  assert.match(readme, /pnpm install --frozen-lockfile\s+pnpm run setup:cloudflare/);
+  assert.equal(manifest.scripts["setup:cloudflare"], "node scripts/setup-cloudflare.mjs");
+  assert.doesNotMatch(readme, /pnpm create cloudflare@latest/, "the retired C3 launcher exits without creating a project");
+  assert.match(readme, /pnpm run deploy\b/, "call the deploy script explicitly to avoid pnpm's built-in deploy command");
+  if (/"workers_dev": false/.test(wranglerSource)) {
+    assert.match(readme, /workers_dev/);
+    assert.match(readme, /Custom Domain/);
+  }
   assert.match(setupSource, /"d1", "list", "--json"/);
   assert.match(setupSource, /"d1", "create", databaseName/);
   assert.match(setupSource, /configureWranglerTemplate/);
