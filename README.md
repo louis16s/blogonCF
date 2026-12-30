@@ -39,7 +39,7 @@
 
 ### 命令行部署
 
-推荐使用 **Node.js 22.19.0 或更新的 22.x** 和 [`package.json`](package.json) 指定的 **pnpm 11.9.0**。已经有本地仓库的用户可直接在仓库根目录运行 `pnpm install --frozen-lockfile` 和 `pnpm run setup:cloudflare`。
+本版本的 Wrangler 和 Miniflare 要求 **Node.js 22.19.0** 或更高版本。建议使用最新的 22.x 和 [`package.json`](package.json) 指定的 **pnpm 11.9.0**。已有本地仓库时，在项目根目录执行最后两条命令即可。
 
 ```bash
 git clone --depth 1 https://github.com/louis16s/blogonCF.git my-blog

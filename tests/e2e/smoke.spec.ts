@@ -6,7 +6,9 @@ test("the production shell renders without browser errors", async ({ page }, tes
   page.on("pageerror", (error) => errors.push(error.message));
   const response = await page.goto("/", { waitUntil: "domcontentloaded" });
   expect(response?.status()).toBe(200);
-  await expect(page).toHaveTitle(/louis16s/i);
+  await expect(page).toHaveTitle("louis16s' blog");
+  await expect(page.locator("head > title")).toHaveCount(1);
+  await expect(page.locator('head > link[rel="icon"]')).toHaveAttribute("href", /\/favicon\.svg$/);
   await expect(page.getByText("请先配置 Notion 内容源")).toBeVisible();
   await expect(page.locator("[data-nextjs-dialog-overlay], vite-error-overlay")).toHaveCount(0);
   if (testInfo.project.name === "chromium-mobile") {
@@ -35,7 +37,10 @@ test("rangefinder stops down, skips and respects reduced motion", async ({ page 
   await expect(camera.locator(".s3-blade")).toHaveCount(9);
   const texture = await camera.locator("#s3-body").getAttribute("href");
   expect(texture).toMatch(/^\/s3-(compact|medium|chrome)\.webp$/);
-  expect(await page.evaluate(path => performance.getEntriesByName(new URL(path!, location.href).href).length, texture)).toBe(1);
+  const transfers = await page.evaluate(path =>
+    (performance.getEntriesByName(new URL(path!, location.href).href, "resource") as PerformanceResourceTiming[])
+      .filter(entry => entry.transferSize > 0).length, texture);
+  expect(transfers).toBe(1);
   const measurements = await camera.evaluate((node) => {
     const svg = node as SVGSVGElement;
     const blade = svg.querySelector("#s3-leaf") as SVGPathElement;

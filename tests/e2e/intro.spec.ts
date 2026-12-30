@@ -3,14 +3,24 @@ import { expect, test } from "@playwright/test";
 test("home only transfers the camera selected for this screen and opens the cloud on demand", async ({ page }, testInfo) => {
   const seen: string[] = [];
   page.on("request", request => seen.push(new URL(request.url()).pathname));
-  await page.route("**/api/content/word-cloud", route => route.fulfill({ json: { words: [], sourceCount: 0 } }));
   await page.goto("/");
   await expect(page.locator(".site-intro[data-ready]")).toBeVisible();
-  expect(seen.filter(path => /\/s3-.*\.webp/.test(path))).toHaveLength(1);
-  expect(seen.filter(path => path.includes("WordCloudDialog") || path.endsWith(".rsc"))).toEqual([]);
   await page.keyboard.press("Escape");
   await expect(page.locator(".site-intro")).toHaveCount(0);
   await expect(page.locator(".blog-frame")).toHaveJSProperty("inert", false);
+  const cameraPaths = seen.filter(path => /\/s3-.*\.webp/.test(path));
+  expect([...new Set(cameraPaths)]).toHaveLength(1);
+  // A cache hit can also emit a request event. Count actual transfers for
+  // the same-origin texture, including any later SVG references.
+  const transfers = await page.evaluate(() =>
+    (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
+      .filter(entry => /\/s3-.*\.webp/.test(entry.name) && entry.transferSize > 0)
+      .map(entry => new URL(entry.name).pathname));
+  expect(transfers).toEqual([cameraPaths[0]]);
+  expect(seen.filter(path => path.includes("WordCloudDialog") || path.endsWith(".rsc") || path === "/api/content/word-cloud")).toEqual([]);
+  // Playwright disables the HTTP cache when routing is enabled. Measure the
+  // real preload/decoder/SVG reuse before installing the on-demand API mock.
+  await page.route("**/api/content/word-cloud", route => route.fulfill({ json: { words: [], sourceCount: 0 } }));
   if (testInfo.project.name === "chromium-mobile") await page.locator("details.mobile-menu > summary").click();
   await page.getByRole("link", { name: "词云", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "词云" })).toBeVisible();
@@ -44,8 +54,14 @@ test("the home page stays usable when storage access is disabled", async ({ page
 });
 
 test("an unavailable client bundle cannot strand visitors behind the intro", async ({ page }) => {
-  await page.route("**/assets/*.js", route => route.abort());
+  let blocked = 0;
+  await page.route("**/*", route => {
+    if (route.request().resourceType() !== "script") return route.continue();
+    blocked++;
+    return route.abort();
+  });
   await page.goto("/");
+  expect(blocked).toBeGreaterThan(0);
   await expect(page.locator("html")).toHaveAttribute("data-intro", "complete");
   await expect(page.locator(".site-intro")).toBeHidden();
   await expect(page.locator(".blog-frame")).toHaveJSProperty("inert", false);

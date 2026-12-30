@@ -23,7 +23,8 @@ async function reader(t, handler) {
   return async (path, settings = env) => {
     // Vinext restores the global fetch binding after a document render.
     globalThis.fetch = upstream;
-    const response = await worker.fetch(new Request("http://localhost" + path), settings, {
+    const request = new Request("http://localhost" + path, { headers: { "user-agent": "Mozilla/5.0" } });
+    const response = await worker.fetch(request, settings, {
       waitUntil(job) { jobs.push(job); }, passThroughOnException() {},
     });
     await Promise.all(jobs.splice(0));
@@ -50,7 +51,7 @@ test("small versioned favicons reuse one public fetch without changing JSON or f
   assert.match(icon, /^\/favicon\.ico\?v=\w+$/);
   const cold = await (await read("/")).text();
   assert.equal(downloads, 0);
-  assert.match(cold, /rel="icon"[^>]+favicon\.ico\?v=/);
+  assert.match(cold.split("</head>", 1)[0], /rel="icon"[^>]+favicon\.ico\?v=/);
   assert.doesNotMatch(cold, /rel="shortcut icon"/);
   const results = await Promise.all([read(icon), read(icon)]);
   assert.equal(downloads, 1);
@@ -61,7 +62,7 @@ test("small versioned favicons reuse one public fetch without changing JSON or f
   }
   for (const path of ["/", "/blog/reader"]) {
     const html = await (await read(path)).text();
-    const tag = html.match(/<link[^>]*rel="icon"[^>]*>/)?.[0];
+    const tag = html.split("</head>", 1)[0].match(/<link[^>]*rel="icon"[^>]*>/)?.[0];
     assert.ok(tag?.includes("data:image/svg+xml;base64," + Buffer.from(svg).toString("base64")), tag);
     assert.doesNotMatch(html, /temporary=1/);
   }

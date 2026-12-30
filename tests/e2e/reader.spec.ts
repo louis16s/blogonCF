@@ -51,7 +51,9 @@ async function installArticle(page: Page) {
         title: { title: [{ plain_text: "目录示例" }] }, slug: { rich_text: [{ plain_text: "reader" }] },
         category: { select: { name: "阅读" } }, tags: { multi_select: [] }, date: { date: { start: "2026-01-01" } },
       } }] });
-    const response = await worker.fetch(new Request("http://127.0.0.1:43117/blog/reader", { headers: { accept: "text/html" } }),
+    const response = await worker.fetch(new Request("http://127.0.0.1:43117/blog/reader", {
+      headers: { accept: "text/html", "user-agent": "Mozilla/5.0" },
+    }),
       { NOTION_TOKEN: "fixture", NOTION_DATA_SOURCE_ID: "fixture" }, { waitUntil() {}, passThroughOnException() {} });
     expect(response.status).toBe(200);
     const body = await response.text();
@@ -62,15 +64,18 @@ async function installArticle(page: Page) {
 }
 
 async function chapter(page: Page, mobile: boolean, id: string) {
+  // A child can show its first block before its complete outline arrives.
+  // Resolve the target inside the intended menu before inspecting its state.
+  const group = mobile
+    ? page.locator("details.mobile-menu-group").filter({ has: page.locator(".mobile-toc-list") })
+    : page.locator("details.sidebar-toc");
+  const target = group.locator('a[href="#' + id + '"]');
+  await expect(target).toBeAttached();
   if (mobile) {
     await page.locator("details.mobile-menu > summary").click();
-    const group = page.locator("details.mobile-menu-group").filter({ has: page.locator(".mobile-toc-list") });
-    if (!(await group.evaluate(node => node.hasAttribute("open")))) await group.locator("summary").click();
-  } else {
-    const group = page.locator("details.sidebar-toc");
-    if (!(await group.evaluate(node => node.hasAttribute("open")))) await group.locator("summary").click();
   }
-  await page.getByRole("link", { name: "章节 " + id, exact: true }).click();
+  if (!(await group.evaluate(node => node.hasAttribute("open")))) await group.locator("summary").click();
+  await group.getByRole("link", { name: "章节 " + id, exact: true }).click();
 }
 
 test("short children open once and history reuses already mounted ancestors", async ({ page }) => {
@@ -124,6 +129,43 @@ test("the reader resumes a throttled child and outline without a second click", 
   await page.getByRole("button", { name: "返回 目录示例" }).click();
   await expect(page.locator(".article-head h1")).toBeVisible();
   await expect(page.locator(".child-page-error")).toHaveCount(0);
+});
+
+test("an automatic short outline does not override the next outline or a manual choice", async ({ page }, testInfo) => {
+  const mobile = testInfo.project.name === "chromium-mobile";
+  await installArticle(page);
+  await page.route("**/api/content/child*", async route => {
+    const { pageId } = route.request().postDataJSON();
+    const ids = pageId === short ? ["a"] : Array.from("abcdefghi");
+    await route.fulfill({ json: { child: {
+      id: pageId, title: pageId === short ? "短篇" : "长篇",
+      blocks: ids.map(block), headings: ids.map(heading),
+    } } });
+  });
+  await page.goto("/blog/reader");
+  await expect(page).toHaveTitle("目录示例 · louis16s' blog");
+  const menuButton = page.locator("details.mobile-menu > summary");
+  const group = mobile
+    ? page.locator("details.mobile-menu-group").filter({ has: page.locator(".mobile-toc-list") })
+    : page.locator("details.sidebar-toc");
+  const back = page.getByRole("button", { name: "返回 目录示例" });
+  await page.getByRole("link", { name: "短篇" }).click();
+  await expect(group.locator("a")).toHaveCount(1);
+  await expect(group).toHaveJSProperty("open", !mobile);
+  await back.click();
+  await expect(group).toHaveCount(0);
+  await page.getByRole("link", { name: "长篇" }).click();
+  await expect(group.locator("a")).toHaveCount(9);
+  await expect(group).toHaveJSProperty("open", false);
+  if (mobile) await menuButton.click();
+  await group.locator("summary").click();
+  await expect(group.getByRole("link", { name: "章节 i" })).toBeVisible();
+  if (mobile) await menuButton.click();
+  await back.click();
+  await expect(group).toHaveCount(0);
+  await page.getByRole("link", { name: "长篇" }).click();
+  // Only the desktop sidebar remembers the manual choice between articles.
+  await expect(group).toHaveJSProperty("open", !mobile);
 });
 
 test("returning to the parent aborts an in-flight child continuation", async ({ page }) => {

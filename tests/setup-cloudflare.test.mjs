@@ -26,9 +26,9 @@ test("replication uses one package manager and exposes a guided Cloudflare setup
   const deployLink = readme.match(/\((https:\/\/deploy\.workers\.cloudflare\.com\/\?url=[^)]+)\)/)?.[1];
   assert.ok(deployLink, "provide a Deploy to Cloudflare button");
   assert.equal(new URL(deployLink).searchParams.get("url"), manifest.repository.url);
-  assert.ok(readme.includes(manifest.repository.url), "offer a direct clone of this repository");
+  assert.equal(readme.match(/^git clone .*?(https:\/\/\S+)/m)?.[1], manifest.repository.url, "clone this repository directly");
   assert.match(readme, /pnpm install --frozen-lockfile\s+pnpm run setup:cloudflare/);
-  assert.equal(manifest.scripts["setup:cloudflare"], "node scripts/setup-cloudflare.mjs");
+  assert.ok(readme.includes("Node.js " + manifest.engines.node.replace(/^>=/, "")), "document the minimum Node.js version");
   assert.doesNotMatch(readme, /pnpm create cloudflare@latest/, "the retired C3 launcher exits without creating a project");
   assert.match(readme, /pnpm run deploy\b/, "call the deploy script explicitly to avoid pnpm's built-in deploy command");
   if (/"workers_dev": false/.test(wranglerSource)) {

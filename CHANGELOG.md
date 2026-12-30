@@ -2,6 +2,12 @@
 
 All notable changes to blogonCF are documented here. Versions follow Semantic Versioning.
 
+## [Unreleased]
+
+- Require Node.js 22.19.0 or later for the updated Cloudflare development tools.
+- Send titles, favicons and link previews in the initial document head with Vinext 0.2.
+- Keep automatic table of contents expansion separate from the reader's saved choice.
+
 ## [1.2.14] - 2026-12-30
 
 - Reuse small versioned tab and tool icons on warm document renders. Keep the first render independent of image downloads.
