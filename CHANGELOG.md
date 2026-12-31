@@ -2,6 +2,11 @@
 
 All notable changes to blogonCF are documented here. Versions follow Semantic Versioning.
 
+## [1.2.16] - 2026-12-31
+
+- Update KaTeX to 0.19.4 and verify inline and display equations in desktop and mobile browsers.
+- Update the ESLint dependency js-yaml to 4.3.3 and recheck the full audit after dependency changes.
+
 ## [1.2.15] - 2026-12-30
 
 - Require Node.js 22.19.0 or later for the updated Cloudflare development tools.

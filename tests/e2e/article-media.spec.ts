@@ -11,6 +11,24 @@ async function showBlocks(page: Page, blocks: object[]) {
   await expect(page.locator(".notion-content")).toBeVisible();
 }
 
+test("inline and display equations load KaTeX and its styles in the reader", async ({ page }) => {
+  const inline = "E=mc^2";
+  const display = "\\frac{1}{2}";
+  await showBlocks(page, [
+    { id: "inline", type: "paragraph", richText: [{ text: "能量 " }, { text: inline, equation: inline }] },
+    { id: "display", type: "equation", caption: display },
+  ]);
+  const line = page.locator(".notion-content p .equation-inline");
+  const block = page.locator(".notion-content .equation .katex-display");
+  for (const [formula, expression] of [[line, inline], [block, display]] as const) {
+    await expect(formula.locator(".katex-html")).toBeVisible();
+    await expect(formula.locator("math annotation")).toHaveText(expression);
+    await expect(formula.locator(".katex")).toHaveCSS("font-family", /KaTeX_Main/);
+  }
+  await expect(line.locator(".katex-display")).toHaveCount(0);
+  await expect(page.locator(".katex-error")).toHaveCount(0);
+});
+
 test("long inline code, file names and Maps links stay inside the reader", async ({ page }) => {
   const file = "/_notion/media?id=example&signature=" + "x".repeat(300);
   const map = "https://maps.app.goo.gl/abc123";
