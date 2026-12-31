@@ -26,10 +26,25 @@ export function parseAuditExecution(execution) {
   return report;
 }
 
+function describeAdvisory(advisory) {
+  const { severity, module_name, url, title, patched_versions, findings } = advisory;
+  const lines = [`${severity.toUpperCase()} ${module_name}: ${url || title}`];
+  if (patched_versions) lines.push(`  Patched versions: ${patched_versions}`);
+  // A shared tool can have dozens of paths. Show one short chain per affected version.
+  for (const finding of Array.isArray(findings) ? findings : []) {
+    if (!finding?.version || !Array.isArray(finding.paths)) continue;
+    const paths = finding.paths.filter(path => typeof path === "string" && path);
+    if (!paths.length) continue;
+    const path = paths.reduce((a, b) => a.length <= b.length ? a : b);
+    lines.push(`  ${finding.version} via ${path.replace(/^\.>/, "").split(">").join(" > ")}`);
+  }
+  return lines.join("\n");
+}
+
 export function evaluateAuditReport(report) {
   const failures = Object.values(report.advisories)
     .filter(a => ["high", "critical"].includes(a.severity))
-    .map(a => `${a.severity.toUpperCase()} ${a.module_name}: ${a.url || a.title}`);
+    .map(describeAdvisory);
   const { high, critical } = report.metadata.vulnerabilities;
   if (!failures.length && (high || critical)) failures.push("High or critical findings missing from advisory details");
   return failures;
