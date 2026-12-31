@@ -22,6 +22,24 @@ test("all high and critical findings block CI, including formerly exempt package
   assert.deepEqual(evaluateAuditReport(report({ 1: { severity: "moderate" } })), []);
 });
 
+test("a blocked transitive dependency identifies the affected versions, paths and fix", () => {
+  const finding = {
+    severity: "high", module_name: "js-yaml", patched_versions: ">=4.3.3",
+    url: "https://github.com/advisories/GHSA-2xrw-5p2q-h55j",
+    findings: [
+      { version: "4.3.2", paths: [".>eslint-config-next>eslint>@eslint/eslintrc>js-yaml", ".>eslint>@eslint/eslintrc>js-yaml"] },
+      { version: "4.3.1", paths: [".>other>js-yaml"] },
+      { version: "4.2.0", paths: null },
+    ],
+  };
+  const [message] = evaluateAuditReport(parseAuditExecution(execution(report({ 1: finding }), 1)));
+  assert.match(message, /HIGH js-yaml: https:\/\/github\.com\/advisories\//);
+  assert.match(message, /Patched versions: >=4\.3\.3/);
+  assert.match(message, /4\.3\.2 via eslint > @eslint\/eslintrc > js-yaml/);
+  assert.match(message, /4\.3\.1 via other > js-yaml/);
+  assert.doesNotMatch(message, /eslint-config-next/);
+});
+
 test("missing advisory details and invalid severity data cannot produce a clean audit", () => {
   const partial = report();
   partial.metadata.vulnerabilities.high = 1;

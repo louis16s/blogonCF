@@ -199,7 +199,9 @@ pnpm run test:e2e
 
 升级构建工具时，先核对它们的 Node.js 要求，再验证 SSR 标题、分享卡片、静态资源路径、D1 迁移和浏览器交互。检查开屏传输量时应保留浏览器缓存，区分网络下载与缓存命中。[Playwright 开启请求拦截会禁用 HTTP 缓存](https://playwright.dev/docs/api/class-page#page-route)。
 
-[每日审计](.github/workflows/dependency-audit.yml) 在北京时间 07:37 检查完整依赖树。常规 CI 在高危、严重漏洞或审计异常时停止。可用 `pnpm why <包名>` 定位依赖链，再核对 [`pnpm-workspace.yaml`](pnpm-workspace.yaml) 中的版本约束。
+[每日审计](.github/workflows/dependency-audit.yml) 计划于北京时间 07:37 检查完整依赖树，`main` 的依赖清单、锁文件或版本约束变动后也会立即复查。常规 CI 在高危、严重漏洞或审计异常时停止。
+
+若主分支和多个 PR 同时报错，先比对公告编号。用 `pnpm why <包名>` 核对日志中的依赖路径，检查 [`pnpm-workspace.yaml`](pnpm-workspace.yaml) 的版本约束。修复间接依赖时，按受影响的主版本限定范围，执行 `pnpm install --lockfile-only` 更新锁文件，再运行 `pnpm install --frozen-lockfile` 与 `pnpm audit`。旧分支要同步修复后的 `main`，重跑旧提交仍会使用旧锁文件。
 
 ## 常见问题
 

@@ -1,6 +1,14 @@
 name: Daily dependency audit
 on:
   workflow_dispatch:
+  # Recheck the corrected dependency tree immediately, even after a failed schedule.
+  push:
+    branches: [main]
+    paths:
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .github/workflows/dependency-audit.yml
   schedule:
     - cron: "37 23 * * *"
 
